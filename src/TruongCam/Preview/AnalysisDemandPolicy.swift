@@ -44,10 +44,20 @@ struct AnalysisRateLimits: Hashable, Sendable {
     static let nominal = AnalysisRateLimits(histogramHz: 10, peakingHz: maskAnalysisHz, zebraHz: maskAnalysisHz, loupeHz: loupeAnalysisHz)
 
     /// Native acquisition serves the union demand. A loupe must not inherit the
-    /// slower mask cap when both are enabled. Keep the existing non-loupe floor
-    /// for current-preview/still delivery; each aid applies its own rate below.
+    /// slower mask cap when both are enabled. The floor matches the histogram's
+    /// display rate (the lens-switch still needs only 2 Hz); a higher floor
+    /// computed frames that were then thrown away.
     static func nativeAcquisitionHz(masksEnabled: Bool, loupeEnabled: Bool) -> Double {
-        max(15, masksEnabled ? maskAnalysisHz : 0, loupeEnabled ? loupeAnalysisHz : 0)
+        max(nominal.histogramHz, masksEnabled ? maskAnalysisHz : 0, loupeEnabled ? loupeAnalysisHz : 0)
+    }
+
+    /// Halves acquisition while the phone is hot or in Low Power Mode, so the
+    /// expensive copy and colour work slows down, not only the final output.
+    static func nativeAcquisitionHz(masksEnabled: Bool, loupeEnabled: Bool,
+                                    thermalState: ProcessInfo.ThermalState, lowPower: Bool) -> Double {
+        let base = nativeAcquisitionHz(masksEnabled: masksEnabled, loupeEnabled: loupeEnabled)
+        let hot = thermalState == .serious || thermalState == .critical
+        return hot || lowPower ? base / 2 : base
     }
 
     init(histogramHz: Double, peakingHz: Double, zebraHz: Double, loupeHz: Double) {

@@ -157,6 +157,23 @@ actor SQLiteIndex: LibraryIndexing {
         }
     }
 
+    func remove(captureIDs: [CaptureID]) async throws {
+        guard !captureIDs.isEmpty else { return }
+        try withDatabase { _ in
+            self.indexRevision = UUID()
+            try execute("BEGIN IMMEDIATE")
+            do {
+                for captureID in captureIDs {
+                    try execute("DELETE FROM sources WHERE captureID = ?", bind: [.text(captureID.description)])
+                }
+                try execute("COMMIT")
+            } catch {
+                do { try execute("ROLLBACK") } catch { /* the original failure is reported */ }
+                throw error
+            }
+        }
+    }
+
     func firstPage(size: Int) async throws -> LibraryPage {
         try pageQuery(cursor: nil, size: size)
     }

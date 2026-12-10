@@ -27,7 +27,9 @@ enum PreviewAnalysisSuite {
                 r.equal("loupe-only acquisition", AnalysisRateLimits.nativeAcquisitionHz(masksEnabled: false, loupeEnabled: true), 30)
                 r.equal("masks do not slow a simultaneous loupe", AnalysisRateLimits.nativeAcquisitionHz(masksEnabled: true, loupeEnabled: true), 30)
                 r.equal("masks retain native 20 Hz cap", AnalysisRateLimits.nativeAcquisitionHz(masksEnabled: true, loupeEnabled: false), 20)
-                r.equal("non-loupe acquisition keeps previous floor", AnalysisRateLimits.nativeAcquisitionHz(masksEnabled: false, loupeEnabled: false), 15)
+                r.equal("histogram-only acquisition matches its display rate", AnalysisRateLimits.nativeAcquisitionHz(masksEnabled: false, loupeEnabled: false), 10)
+                r.equal("heat halves acquisition", AnalysisRateLimits.nativeAcquisitionHz(masksEnabled: true, loupeEnabled: false, thermalState: .serious, lowPower: false), 10)
+                r.equal("low power halves acquisition", AnalysisRateLimits.nativeAcquisitionHz(masksEnabled: false, loupeEnabled: true, thermalState: .nominal, lowPower: true), 15)
                 let clock = VirtualMonotonicClock(start: 0), service = MeteringService(clock: clock)
                 await service.setDemand(previewRequest(configuration: 6, layout: 7, demand: previewFullDemand))
                 for index in 0..<7 {

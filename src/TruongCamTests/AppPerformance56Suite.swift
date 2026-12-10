@@ -64,7 +64,7 @@ enum AppPerformance56Suite {
                 r.equal("one unknown ID stays a disclosed omission", export.missingItems.count, 1)
                 for (i, item) in items.enumerated() {
                     let source = h.support.appendingPathComponent(item.0.pendingRelativePath)
-                    r.equal("one catalog hash plus selected fresh verification \(i)", h.memory.counters(at: source).hashes, i < 4 ? 2 : 1)
+                    r.equal("journaled catalog skips rehash; selected source verified fresh \(i)", h.memory.counters(at: source).hashes, i < 4 ? 1 : 0)
                     r.equal("pending source is never removed \(i)", h.memory.counters(at: source).removes, 0)
                     r.equal("pending source is unchanged \(i)", h.memory.fileBytes(at: source), item.1)
                     if i < 4 {
@@ -73,7 +73,7 @@ enum AppPerformance56Suite {
                         if let copy { r.equal("exact verified original \(i)", h.memory.fileBytes(at: copy), item.1) }
                     }
                 }
-                r.equal("catalog work is linear in pending count", h.memory.totalCounters().hashes, 10)
+                r.equal("only selected sources are hashed", h.memory.totalCounters().hashes, 4)
                 await h.store.discardExport(sessionID: export.sessionID)
             } catch { r.check("bounded pending export", false, String(describing: error)) }
         },

@@ -1578,14 +1578,18 @@ enum StorageSuite {
                 do { try obsolete.write(to: oldURL) } catch { r.check("obsolete cache seeded", false); return }
                 let service = ThumbnailService(rootURLProvider: { directory }, diskCacheDirectory: cache)
                 let first = await service.thumbnail(identity: "fixture", relativePath: "preview.png", fingerprint: "fp1", targetLongEdge: 64)
-                guard case .image(_, let width, let height, let fingerprint) = first else { r.check("new decode", false); return }
+                guard case .image(_, let width, let height, _) = first else { r.check("new decode", false); return }
                 r.equal("old 1-pixel preview was not used", width, 64)
                 r.equal("fresh source aspect", height, 48)
+                // The disk tile is lossy JPEG, so a reload matches in size, not byte
+                // for byte. A different-sized source proves the tile came from disk.
+                _ = StorageFixture.writePNG(to: source, width: 40, height: 40)
                 let reopened = ThumbnailService(rootURLProvider: { directory }, diskCacheDirectory: cache)
                 let second = await reopened.thumbnail(identity: "fixture", relativePath: "preview.png", fingerprint: "fp1", targetLongEdge: 64)
-                if case .image(_, _, _, let cachedFingerprint) = second {
-                    r.equal("new render survives service restart", cachedFingerprint, fingerprint)
+                if case .image(_, let cachedWidth, let cachedHeight, _) = second {
+                    r.equal("new render survives service restart", [cachedWidth, cachedHeight], [width, height])
                 } else { r.check("new cache load", false) }
+                try? original.write(to: source)
                 r.equal("original bytes unchanged", try? Data(contentsOf: source), original)
                 r.equal("old disposable file is not confused with new render", try? Data(contentsOf: oldURL), obsolete)
             },

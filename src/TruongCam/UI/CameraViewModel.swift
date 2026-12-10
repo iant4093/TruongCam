@@ -3273,7 +3273,9 @@ extension CameraViewModel {
     }
     func hardwareConfiguration(enabled: Bool) -> HardwareControlConfiguration {
         let generation = capability.generation
-        let observation = currentHardwareObservation
+        // Read only by the setting pickers. Reading it for the default lens
+        // chooser made the whole camera screen redraw with every 4 Hz readback.
+        var observation: AppliedControlSnapshot? { currentHardwareObservation }
         func numbers(_ kind: HardwareControlKind, _ title: String, _ symbol: String,
                      _ values: [Double], selected: Double?, observed: Double? = nil, automatic: Bool = true) -> HardwareControlSelection? {
             let values = values.filter { $0.isFinite }

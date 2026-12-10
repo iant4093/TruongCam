@@ -762,7 +762,12 @@ final class AppEnvironment {
                 await Task.yield()
             } catch { failure = UserFacingFailure.message(for: error); break }
         }
-        await refreshAfterPhotoMutation()
+        if failure == nil {
+            await refreshAfterTrash(cards.filter { completed.contains($0.captureID) })
+        } else {
+            // An interrupted batch may have left a pair half-moved; rescan.
+            await refreshAfterPhotoMutation()
+        }
         return BatchTrashResult(completed: completed, failure: failure)
     }
 
@@ -776,7 +781,7 @@ final class AppEnvironment {
             guard mayContinuePhotoMutation else { throw CancellationError() }
             _ = try await store.trashOriginal(card: card, generation: generation)
             photoMutationProgress?.completedIDs.insert(card.captureID.rawValue)
-            await refreshAfterPhotoMutation()
+            await refreshAfterTrash([card])
         } catch {
             // An interrupted pair may already be in recoverable Trash.
             await refreshAfterPhotoMutation()
@@ -824,6 +829,18 @@ final class AppEnvironment {
         }
         await refreshAfterPhotoMutation()
         return TrashActionResult(completed: completed, failure: failure)
+    }
+
+    /// After a verified move to Recently Deleted only those rows leave the
+    /// gallery, so the index drops them instead of rescanning every photo.
+    private func refreshAfterTrash(_ cards: [LibrarySourceCard]) async {
+        guard let librarySession, !cards.isEmpty else { await refreshAfterPhotoMutation(); return }
+        photoMutationProgress?.isRefreshing = true
+        await Task.yield()
+        await librarySession.removeTrashedFromIndex(cards.map(\.captureID),
+            sequences: Set(cards.compactMap(\.sequenceID)))
+        await library?.loadFirstPage()
+        if let sequenceID = openSequenceID { await library?.selectSequence(sequenceID) }
     }
 
     private func refreshAfterPhotoMutation() async {

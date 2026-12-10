@@ -410,7 +410,7 @@ final class ThumbnailService: ThumbnailProviding, @unchecked Sendable {
 
     private func diskCacheURL(for key: CacheKey) -> URL {
         var hasher = SHA256()
-        hasher.update(data: Data("raw-derived-v2|\(key.identity)|\(key.fingerprint)|\(key.longEdge)".utf8))
+        hasher.update(data: Data("raw-derived-v3|\(key.identity)|\(key.fingerprint)|\(key.longEdge)".utf8))
         let name = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         return diskCacheDirectory.appendingPathComponent("\(name).tcthumb", isDirectory: false)
     }
@@ -421,13 +421,61 @@ final class ThumbnailService: ThumbnailProviding, @unchecked Sendable {
         guard diskBudget.canRead(url) else { return nil }
         do {
             let reader = try SystemFileSystemAdapter().openRead(at: url)
-            guard let payload = try Self.readBoundedDiskCache(from: reader, longEdge: key.longEdge) else { return nil }
+            guard let encoded = try Self.readCompressedDiskCache(from: reader, longEdge: key.longEdge),
+                  let payload = decodeCompressedTile(encoded, longEdge: key.longEdge) else { return nil }
+            // Recently shown tiles are the last ones the budget evicts.
+            diskBudget.markUsed(url)
             return CachedImage(bytes: payload.bytes, width: payload.width, height: payload.height,
                                pixelFingerprint: pixelFingerprint(of: payload.bytes))
         } catch {
             // A missing or unreadable disposable cache entry is simply a miss.
             return nil
         }
+    }
+
+    /// Tiles are stored as JPEG (about a tenth of raw RGBA), so the same disk
+    /// budget keeps a whole library's tiles and scrolling back does not
+    /// develop RAW originals again.
+    private static let compressedMagic: [UInt8] = Array("TCJ1".utf8)
+
+    /// Reads a bounded compressed entry; anything malformed is a miss.
+    static func readCompressedDiskCache(from reader: any FileReadHandle, longEdge: Int) throws -> Data? {
+        defer { try? reader.close() }
+        let edge = min(max(1, longEdge), maximumThumbnailLongEdge)
+        let magicCount = compressedMagic.count
+        guard reader.byteCount > Int64(magicCount), reader.byteCount <= Int64(magicCount + edge * edge * 4) else { return nil }
+        let count = Int(reader.byteCount)
+        var result = Data(capacity: count)
+        while result.count < count {
+            let part = try reader.read(maxBytes: count - result.count)
+            guard !part.isEmpty, part.count <= count - result.count else { return nil }
+            result.append(part)
+        }
+        guard try reader.read(maxBytes: 1).isEmpty, Array(result.prefix(magicCount)) == compressedMagic else { return nil }
+        return result.dropFirst(magicCount)
+    }
+
+    private func decodeCompressedTile(_ data: Data, longEdge: Int) -> (bytes: [UInt8], width: Int, height: Int)? {
+        let edge = min(max(1, longEdge), Self.maximumThumbnailLongEdge)
+        guard let source = CGImageSourceCreateWithData(Data(data) as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              image.width > 0, image.height > 0, image.width <= edge, image.height <= edge else { return nil }
+        return rgbaBytes(from: image, longEdge: edge)
+    }
+
+    static func encodeTile(bytes: [UInt8], width: Int, height: Int) -> Data? {
+        guard width > 0, height > 0, bytes.count == width * height * 4,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let provider = CGDataProvider(data: Data(bytes) as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: width * 4, space: space,
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output as CFMutableData, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return output as Data
     }
 
     struct DiskCachePayload {
@@ -466,14 +514,9 @@ final class ThumbnailService: ThumbnailProviding, @unchecked Sendable {
     }
 
     private func writeDiskCache(_ image: CachedImage, key: CacheKey) {
-        var data = Data(capacity: 8 + image.bytes.count)
-        data.append(contentsOf: [
-            UInt8(image.width & 0xFF), UInt8((image.width >> 8) & 0xFF),
-            UInt8((image.width >> 16) & 0xFF), UInt8((image.width >> 24) & 0xFF),
-            UInt8(image.height & 0xFF), UInt8((image.height >> 8) & 0xFF),
-            UInt8((image.height >> 16) & 0xFF), UInt8((image.height >> 24) & 0xFF),
-        ])
-        data.append(contentsOf: image.bytes)
+        guard let encoded = Self.encodeTile(bytes: image.bytes, width: image.width, height: image.height) else { return }
+        var data = Data(Self.compressedMagic)
+        data.append(encoded)
         // Disposable cache: a failed write only costs a future re-decode.
         diskBudget.write(data, name: diskCacheURL(for: key).lastPathComponent)
     }

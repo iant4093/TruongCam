@@ -1889,6 +1889,7 @@ actor LibraryStore: LibraryStoring {
         // 3. Classification.
         var originalPaths: [String] = []
         var sidecarPaths: [String] = []
+        var sidecarPathSet = Set<String>()  // O(1) lookups; the array keeps scan order
         for entry in galleryEntries where !entry.isDirectory && !entry.isSymbolicLink {
             let name = (entry.relativePath as NSString).lastPathComponent.lowercased()
             if LibraryStore.isSupportedOriginalPath(name), entry.relativePath.hasPrefix(LibraryLayout.originalsDirectoryName + "/") {
@@ -1897,6 +1898,7 @@ actor LibraryStore: LibraryStoring {
                       entry.relativePath.hasPrefix(LibraryLayout.originalsDirectoryName + "/")
                         || entry.relativePath.hasPrefix(LibraryLayout.metadataOriginalsDirectory + "/") {
                 sidecarPaths.append(entry.relativePath)
+                sidecarPathSet.insert(entry.relativePath)
             }
         }
         for path in recovered { originalPaths.append(path) }
@@ -1928,7 +1930,7 @@ actor LibraryStore: LibraryStoring {
             }
             let sidecarRelativePath = sidecarPath(for: path, root: root)
             let sidecarResult: SidecarReadResult
-            if sidecarPaths.contains(sidecarRelativePath) {
+            if sidecarPathSet.contains(sidecarRelativePath) {
                 matchedSidecars.insert(sidecarRelativePath)
                 sidecarResult = readSidecar(at: try resolveLibraryURL(sidecarRelativePath, under: root))
             } else {
