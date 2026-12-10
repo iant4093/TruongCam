@@ -317,8 +317,13 @@ final class LibraryViewModel {
             operation = sequenceOperation; task = pending
         } else {
             sequenceTask?.cancel()
+            // Re-reading the sequence already on screen (after a delete) keeps
+            // its rows until the new list lands, so an open viewer is not torn
+            // down by a momentarily empty list.
+            let rereadingSameSequence = sequenceRead == request && selectedSequenceID == sequenceID
             operation = UUID(); sequenceOperation = operation; sequenceRead = request
-            selectedSequenceID = sequenceID; sequenceCards = []
+            selectedSequenceID = sequenceID
+            if !rereadingSameSequence { sequenceCards = [] }
             task = Task { try? await index.sources(inSequence: sequenceID) }
             sequenceTask = task
         }

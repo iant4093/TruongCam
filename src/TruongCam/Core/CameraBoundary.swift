@@ -378,7 +378,10 @@ enum AnalysisOutput: Sendable {
     case histogram(HistogramSnapshot)
     case masks(MaskSnapshot)
     case loupe(LoupeSnapshot)
-    case analysisUnavailable(reason: String)
+    /// `isTransient` marks a single sample that could not feed one aid (for
+    /// example a loupe frame taken before the user moved it). It is disclosed
+    /// but never latches the aids off the way an unsupported format does.
+    case analysisUnavailable(reason: String, isTransient: Bool = false)
 }
 
 /// Encoded processed-preview RGB channels, not sensor clipping or scene-linear RGB.

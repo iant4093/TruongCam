@@ -108,10 +108,23 @@ enum FocusWhiteBalanceSuite {
                     r.check("expected clamped gains", false, "got \(clamped)")
                 }
 
-                // A request below 1.0 cannot be represented at all.
-                let unrepresentable = resolver.resolve(
+                // Gains below 1.0 are lifted together, keeping their ratio.
+                let lifted = resolver.resolve(
                     WhiteBalanceTemperatureAndTint(temperature: 2000, tint: -150),
                     gainsFromTemperatureTint: { _ in WhiteBalanceGains(red: 0.4, green: 0.5, blue: 0.6) })
+                if case .clamped(let requested, let applied) = lifted {
+                    r.close("requested low gains kept for display", requested.red, 0.4)
+                    r.close("lowest channel lifted to 1", applied.red, 1.0)
+                    r.close("ratio kept on green", applied.green, 1.25)
+                    r.close("ratio kept on blue", applied.blue, 1.5)
+                } else {
+                    r.check("expected lifted gains", false, "got \(lifted)")
+                }
+
+                // Zero or negative gains cannot be represented at all.
+                let unrepresentable = resolver.resolve(
+                    WhiteBalanceTemperatureAndTint(temperature: 2000, tint: -150),
+                    gainsFromTemperatureTint: { _ in WhiteBalanceGains(red: 0, green: 0.5, blue: 0.6) })
                 if case .unrepresentable = unrepresentable {
                     r.check("unrepresentable reported", true)
                 } else {

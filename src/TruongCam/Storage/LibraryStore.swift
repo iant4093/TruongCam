@@ -181,6 +181,10 @@ actor LibraryStore: LibraryStoring {
         var generation = RootGeneration.zero
         var grant: BookmarkRootGrant?
         var issues: [String] = []
+        /// Issues found when the folder was selected. Each reconcile starts
+        /// from these, so its own notes replace the previous reconcile's
+        /// instead of piling up on every refresh.
+        var selectionIssues: [String] = []
     }
 
     private let published = Mutex(Published())
@@ -397,6 +401,7 @@ actor LibraryStore: LibraryStoring {
             current.rootURL = nil
             current.rootDescription = nil
             current.issues = []
+            current.selectionIssues = []
         }
         bookmarkStore.clear()
         lastReconcileScan.withLock { $0 = nil }
@@ -616,6 +621,7 @@ actor LibraryStore: LibraryStoring {
             current.rootURL = root
             current.rootDescription = description
             current.issues = issues
+            current.selectionIssues = issues
         }
         // H05/I05: bind the durable decision to the LIBRARY IDENTITY and persist it
         // only NOW, after the selection validated and published its manifest. A NEW
@@ -1212,7 +1218,12 @@ actor LibraryStore: LibraryStoring {
                                       byteCount: source.byteCount,
                                       digest: source.sha256,
                                       metadata: source.metadata ?? LibraryStore.metadata(from: sidecar))
-            cleanupTransactionArtifacts(source: source, stagingDirectory: nil, finalOriginalURL: finalOriginalURL)
+            // An interrupted earlier attempt may have left this transaction's
+            // own staging folder; it is no longer needed once published.
+            let ownStagingDirectory = root
+                .appendingPathComponent(LibraryLayout.stagingDirectoryName, isDirectory: true)
+                .appendingPathComponent(source.transactionID.description, isDirectory: true)
+            cleanupTransactionArtifacts(source: source, stagingDirectory: ownStagingDirectory, finalOriginalURL: finalOriginalURL)
             return receipt
         case .absent, .publishedWithoutSidecar:
             break
@@ -1284,6 +1295,9 @@ actor LibraryStore: LibraryStoring {
                         operation: "commit",
                         retainedSourceStatus: .durableInternalStaging(relativePath: source.pendingRelativePath))
                 }
+                // A previous attempt of this same transaction can have left its
+                // own partial copy here; a retry replaces it instead of failing.
+                if adapter.fileExists(at: stagedOriginalURL) { try adapter.removeItem(at: stagedOriginalURL) }
                 let stagedHash = try copyStreamed(from: sourceURL, to: stagedOriginalURL)
                 guard stagedHash.byteCount == source.byteCount, stagedHash.digest == source.sha256 else {
                     throw CaptureFailure(
@@ -1855,7 +1869,7 @@ actor LibraryStore: LibraryStoring {
                                  operation: "reconcile")
         }
 
-        var issues: [String] = published.withLock { $0.issues }
+        var issues: [String] = published.withLock { $0.selectionIssues }
 
         // 1. External staging recovery first, so a completed publish is visible
         //    to the gallery pass below.
@@ -2204,7 +2218,17 @@ actor LibraryStore: LibraryStoring {
                     guard hash.digest == expected, hash.byteCount == record.expectedByteCount else {
                         throw CaptureFailure(kind: .integrityMismatch(detail: "The staged or published original does not match its transaction."), operation: "reconcile.staging")
                     }
-                    if alreadyPublished && hasFinalSidecar { return record.relativeOriginalPath }
+                    // Once both final files verify, this transaction's staging
+                    // folder holds nothing more; removing it stops every later
+                    // refresh from re-hashing it and reporting it again.
+                    func removeVerifiedPacket() {
+                        guard writable, let packetURL = try? resolveLibraryURL(packet, under: root) else { return }
+                        do { try adapter.removeItem(at: packetURL) } catch { /* kept; retried next refresh */ }
+                    }
+                    if alreadyPublished && hasFinalSidecar {
+                        removeVerifiedPacket()
+                        return record.relativeOriginalPath
+                    }
                     guard writable else { return nil }
                     // All identities, both destinations and original bytes were
                     // checked BEFORE either move. A partial publication remains
@@ -2222,11 +2246,16 @@ actor LibraryStore: LibraryStoring {
                           case .valid(let finalSidecar) = readSidecar(at: sidecarFinalURL), matches(finalSidecar) else {
                         throw CaptureFailure(kind: .integrityMismatch(detail: "Recovered files did not verify after publication."), operation: "reconcile.staging")
                     }
+                    removeVerifiedPacket()
                     return record.relativeOriginalPath
                 }
                 if let recovered {
                     recoveredPaths.append(recovered)
-                    issues.append("Verified an interrupted save from staging \(component); remaining staging evidence was kept.")
+                    if writable {
+                        AppDiagnostics.record("Completed an interrupted save from staging \(component).", operation: "reconcile.staging")
+                    } else {
+                        issues.append("Verified an interrupted save from staging \(component); remaining staging evidence was kept.")
+                    }
                 } else {
                     issues.append("Staging \(component) can be completed only with a writable folder; its bytes were kept.")
                 }
@@ -3491,47 +3520,33 @@ actor LibraryStore: LibraryStoring {
         subtrees: [String],
         onProgress: (@Sendable (ScanProgress) -> Void)?
     ) throws -> [ScannedEntry] {
-        var collected: [ScannedEntry] = []
-        var seen = Set<String>()
-        for _ in 0..<scanRoundBudget {
-            let snapshot = seen
-            let batch: [ScannedEntry]
-            do {
-                batch = try adapter.scan(
-                    root: root,
-                    maxEntries: LibraryStore.scanBatchEntries,
-                    shouldSkipRelativePath: { relative in
-                        if relative.isEmpty { return false }
-                        if snapshot.contains(relative) { return true }
-                        // A subtree root such as "originals" is not itself inside
-                        // "originals/", but it must still be traversed, so the
-                        // filter only rejects paths that resolve to a subtree.
-                        return !LibraryStore.isWithinAny(subtree: subtrees, relativePath: relative)
-                    },
-                    shouldDescendRelativeDirectory: { LibraryStore.isWithinAny(subtree: subtrees, relativePath: $0) },
-                    onProgress: onProgress)
-            } catch {
-                throw mapFailure("reconcile", error: error, retained: .none)
-            }
-            let fresh = batch.filter { !seen.contains($0.relativePath) }
-            if fresh.isEmpty { return collected }
-            for entry in fresh { seen.insert(entry.relativePath) }
-            collected.append(contentsOf: fresh)
+        // One traversal bounded at the scan ceiling plus a single probe entry.
+        // Re-walking the whole tree once per batch made large libraries
+        // quadratic; a single pass distinguishes an exactly-full scan from a
+        // truncated one just the same. A previous index remains usable when
+        // reconciliation throws; no partial listing is published as complete.
+        let ceiling = scanRoundBudget * LibraryStore.scanBatchEntries
+        let entries: [ScannedEntry]
+        do {
+            entries = try adapter.scan(
+                root: root,
+                maxEntries: ceiling + 1,
+                shouldSkipRelativePath: { relative in
+                    if relative.isEmpty { return false }
+                    // A subtree root such as "originals" is not itself inside
+                    // "originals/", but it must still be traversed, so the
+                    // filter only rejects paths that resolve to a subtree.
+                    return !LibraryStore.isWithinAny(subtree: subtrees, relativePath: relative)
+                },
+                shouldDescendRelativeDirectory: { LibraryStore.isWithinAny(subtree: subtrees, relativePath: $0) },
+                onProgress: onProgress)
+        } catch {
+            throw mapFailure("reconcile", error: error, retained: .none)
         }
-        // One bounded probe distinguishes an exactly-full scan from a truncated
-        // one. A previous index remains usable when reconciliation throws; no
-        // partially enumerated collection is published as a complete library.
-        let snapshot = seen
-        let remainder = try adapter.scan(root: root, maxEntries: 1, shouldSkipRelativePath: { relative in
-            if relative.isEmpty { return false }
-            return snapshot.contains(relative)
-                || !LibraryStore.isWithinAny(subtree: subtrees, relativePath: relative)
-        }, shouldDescendRelativeDirectory: { LibraryStore.isWithinAny(subtree: subtrees, relativePath: $0) },
-           onProgress: onProgress)
-        guard remainder.isEmpty else {
+        guard entries.count <= ceiling else {
             throw CaptureFailure(kind: .metadataInvalid(detail: "This library exceeds the safe scan limit. Its previous index was retained; no complete listing was claimed. Manage the folder in Files before retrying."), operation: "reconcile.scanLimit")
         }
-        return collected
+        return entries
     }
 
     nonisolated private static func sourceFingerprint(byteCount: Int64?, modificationDate: Date?) -> String? {
@@ -3970,7 +3985,10 @@ actor LibraryStore: LibraryStoring {
             var record = loadRecord(at: transactionURL, captureID: captureID)
             let sidecar = readPendingSidecar(
                 at: directory.appendingPathComponent(LibraryStore.pendingSidecarName, isDirectory: false))
-            let hash = trySynthesisedHash(sourceURL)
+            // Hashing a 48 MP original is expensive and this runs after every
+            // shot, so only hash when the journal cannot vouch for the bytes.
+            let needsHash = record.map { $0.phase == .reserved || SHA256Digest(hex: $0.expectedSHA256) == nil } ?? true
+            let hash = needsHash ? trySynthesisedHash(sourceURL) : nil
             if record == nil {
                 guard let hash else { continue }
                 // The journal is gone but the bytes are the durable fact. The

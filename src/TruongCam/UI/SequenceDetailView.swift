@@ -84,7 +84,7 @@ struct SequenceDetailView: View {
 
             Section {
                 Toggle("Include sidecar files", isOn: Binding(
-                    get: { AppEnvironment.includeExportSidecars },
+                    get: { app.includesExportSidecars },
                     set: { app.setIncludeExportSidecars($0) }))
                 Button {
                     app.exportSequenceOriginals(sequenceID)
@@ -126,13 +126,23 @@ struct SequenceDetailView: View {
         .modifier(PartialExportConsentAlert(surface: .sequence))
         .fullScreenCover(item: presentedSequenceIndexBinding) { presented in
             NavigationStack {
-                if presented.value < cards.count, presented.value >= 0 {
+                if !cards.isEmpty {
+                    // After a delete the list can be one shorter than the
+                    // index that opened the viewer; show the nearest photo.
                     SourceDetailView(
-                        card: cards[presented.value],
+                        card: cards[min(max(presented.value, 0), cards.count - 1)],
                         orderedSources: cards,
                         onStep: { next in
                             selectedIndex = cards.firstIndex { $0.captureID == next.captureID }
                         })
+                } else {
+                    // Never leave a full-screen cover with no way back.
+                    ContentUnavailableView("No photos left in this sequence", systemImage: "photo.stack")
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") { presentedSequenceIndex = nil }
+                            }
+                        }
                 }
             }
         }

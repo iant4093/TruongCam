@@ -27,11 +27,22 @@ final class NativeControlReadTests: XCTestCase {
         bias: Float = 0,
         point: CGPoint? = nil,
         apertureAutomatic: Bool = true,
-        fixedAperture: Bool = false
+        fixedAperture: Bool = false,
+        fixedFocus: Bool = false
     ) -> CameraControlBinding.AutoState {
         .init(exposureMode: exposure, focusMode: focus,
               whiteBalanceMode: whiteBalance, biasEV: bias, focusPoint: point,
-              isApertureAutomatic: apertureAutomatic, isFixedApertureCamera: fixedAperture)
+              isApertureAutomatic: apertureAutomatic, isFixedApertureCamera: fixedAperture,
+              isFixedFocusCamera: fixedFocus)
+    }
+
+    func testFixedFocusLensMatchesContinuousAutoWithoutAFocusSetter() {
+        XCTAssertTrue(CameraControlBinding.controlsAlreadyMatchAuto(instruction()) {
+            state(focus: .locked, fixedFocus: true)
+        }, "A fixed-focus front or ultra-wide lens reports locked focus and has no autofocus mode to set")
+        XCTAssertFalse(CameraControlBinding.controlsAlreadyMatchAuto(instruction()) {
+            state(focus: .locked)
+        })
     }
 
     func testNoMutationProofReadsFreshNativeStateOncePerOperation() {

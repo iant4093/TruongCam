@@ -3,14 +3,18 @@ import Foundation
 /// Only disposable, hashed thumbnail files are eligible. All callers already
 /// run on the scoped display I/O worker; no maintenance runs per preview frame.
 final class ThumbnailDiskBudget: @unchecked Sendable {
-    static let defaultBytes = 32 * 1024 * 1024
+    /// Grid thumbnails are stored uncompressed (about 0.2 MB each), so this
+    /// keeps roughly a library's worth of them instead of re-decoding RAW
+    /// originals while scrolling. It lives in Caches, which iOS can purge.
+    static let defaultBytes = 192 * 1024 * 1024
+    static let defaultEntries = 1_500
     private static let lock = NSLock()
     let directory: URL
     let budget: Int
     let entryLimit: Int
     private var hasTrimmed = false
 
-    init(directory: URL, bytes: Int = defaultBytes, entries: Int = 256) {
+    init(directory: URL, bytes: Int = defaultBytes, entries: Int = defaultEntries) {
         self.directory = directory.standardizedFileURL
         budget = max(0, bytes); entryLimit = max(0, entries)
     }

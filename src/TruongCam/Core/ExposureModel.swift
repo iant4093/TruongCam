@@ -333,7 +333,13 @@ enum ExposureFormatting {
             guard whole.isFinite, let integer = Int(exactly: whole.rounded()) else { return "—" }
             return whole == whole.rounded() ? "\(integer)s" : String(format: "%.1fs", whole)
         }
-        let denominator = (1.0 / seconds).rounded()
+        let exactDenominator = 1.0 / seconds
+        // Third-stop steps such as 1/2.5, 1/1.6 and 1/1.3 would otherwise all
+        // round onto a neighbouring whole label and look like duplicates.
+        if exactDenominator < 10, abs(exactDenominator - exactDenominator.rounded()) > 0.05 {
+            return String(format: "1/%.1fs", exactDenominator)
+        }
+        let denominator = exactDenominator.rounded()
         if denominator >= 1 {
             guard let integer = Int(exactly: denominator) else { return "—" }
             return "1/\(integer)s"

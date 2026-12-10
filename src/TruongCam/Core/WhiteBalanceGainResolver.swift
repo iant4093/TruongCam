@@ -22,7 +22,9 @@ struct WhiteBalanceGainResolver: Sendable {
     ///
     /// Rules (CONTRACTS.md "White balance"):
     ///   * non-finite or non-positive temperature is rejected before conversion;
-    ///   * gains below 1.0 are not representable at all;
+    ///   * gains below 1.0 are scaled up together until the lowest channel is
+    ///     1.0, which keeps their colour ratio (the native converter returns
+    ///     such gains at ordinary ruler extremes, such as warm Kelvin values);
     ///   * gains above `maxGain` on any channel are clamped and the original
     ///     requested gains are retained so the UI can show desired vs applied.
     func resolve(
@@ -36,13 +38,15 @@ struct WhiteBalanceGainResolver: Sendable {
         guard gains.isFinite else {
             return .unrepresentable(requested: gains)
         }
-        if !gains.allInLegalRange {
+        let lowest = min(gains.red, gains.green, gains.blue)
+        guard lowest > 0, maxGain >= 1 else {
             return .unrepresentable(requested: gains)
         }
+        let lift = lowest < 1 ? 1 / lowest : 1
         let clamped = WhiteBalanceGains(
-            red: min(gains.red, maxGain),
-            green: min(gains.green, maxGain),
-            blue: min(gains.blue, maxGain))
+            red: min(max(gains.red * lift, 1), maxGain),
+            green: min(max(gains.green * lift, 1), maxGain),
+            blue: min(max(gains.blue * lift, 1), maxGain))
         if clamped == gains {
             return .exact(gains)
         }

@@ -181,6 +181,15 @@ final class ThumbnailModel {
         viewerOperation = UUID()
     }
 
+    /// Drops a grid tile's decoded bitmap once it scrolls away. Lazy grids keep
+    /// a cell's state alive, so without this a long scroll held every tile it
+    /// passed in memory. The tile reloads from the thumbnail cache on return.
+    func releaseGridImage() {
+        cancel()
+        gridRequest = nil
+        if case .loaded = state { state = .idle }
+    }
+
     /// Requests the largest bounded viewer decode for the detail screen.
     func loadViewer(card: LibrarySourceCard,
                     source: GalleryThumbnailSource,

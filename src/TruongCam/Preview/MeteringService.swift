@@ -214,7 +214,7 @@ actor MeteringService {
             if sample.requiresColorLoupe {
                 guard let color = sample.colorLoupe, color.matches(request),
                       color.snapshot.mappedAtUTC == sample.capturedAtUTC else {
-                    emit(.analysisUnavailable(reason: "Loupe unavailable for the current preview; no old or monochrome frame is shown."))
+                    emit(.analysisUnavailable(reason: "Loupe unavailable for the current preview; no old or monochrome frame is shown.", isTransient: true))
                     // Histogram/masks can still describe this current sample.
                     processRemainingAids(sample, request: request, geometry: requestGeometry, now: now)
                     return
@@ -236,7 +236,7 @@ actor MeteringService {
                                           mappedAtUTC: rendered.mappedAtUTC,
                                           sampledCenter: rendered.sampledCenter)))
             } else {
-                emit(.analysisUnavailable(reason: "Loupe unavailable for this geometry; no live loupe frame is shown."))
+                emit(.analysisUnavailable(reason: "Loupe unavailable for this geometry; no live loupe frame is shown.", isTransient: true))
             }
         }
 
@@ -281,7 +281,7 @@ actor MeteringService {
             }
 
             if peakingMask == nil && zebraMask == nil {
-                for reason in unavailable { emit(.analysisUnavailable(reason: reason + "; no live overlay is shown.")) }
+                for reason in unavailable { emit(.analysisUnavailable(reason: reason + "; no live overlay is shown.", isTransient: true)) }
             } else {
                 let orientedPeaking = peakingMask.map { PreviewMaskOrientation.rotate($0, width: sample.width, height: sample.height, degrees: requestGeometry.analysisRotationDegrees, mirrored: requestGeometry.isMirrored) }
                 let orientedZebras = zebraMask.map { PreviewMaskOrientation.rotate($0, width: sample.width, height: sample.height, degrees: requestGeometry.analysisRotationDegrees, mirrored: requestGeometry.isMirrored) }
@@ -295,7 +295,7 @@ actor MeteringService {
                                          peakingThreshold: request.peakingThreshold,
                                          zebraThreshold: request.zebraThreshold,
                                          mappedAtUTC: sample.capturedAtUTC)))
-                for reason in unavailable { emit(.analysisUnavailable(reason: reason + "; no live overlay is shown.")) }
+                for reason in unavailable { emit(.analysisUnavailable(reason: reason + "; no live overlay is shown.", isTransient: true)) }
             }
         }
     }

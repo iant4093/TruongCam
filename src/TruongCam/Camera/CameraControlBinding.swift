@@ -52,6 +52,9 @@ struct CameraControlBinding: Sendable {
         let focusPoint: CGPoint?
         var isApertureAutomatic = true
         var isFixedApertureCamera = false
+        /// Fixed-focus lenses (older front and ultra-wide cameras) report a
+        /// locked focus mode and support no autofocus mode at all.
+        var isFixedFocusCamera = false
     }
 
     static func controlsAlreadyMatchAuto(
@@ -64,7 +67,7 @@ struct CameraControlBinding: Sendable {
         let state = read()
         return state.exposureMode == .continuousAutoExposure
             && (state.isApertureAutomatic || state.isFixedApertureCamera)
-            && state.focusMode == .continuousAutoFocus
+            && (state.focusMode == .continuousAutoFocus || state.isFixedFocusCamera)
             && state.whiteBalanceMode == .continuousAutoWhiteBalance
             && state.biasEV == Float(instruction.biasEV)
             && instruction.focus.pointOfInterest.map {
@@ -173,6 +176,7 @@ struct CameraControlBinding: Sendable {
         let proofBegan = ProcessInfo.processInfo.systemUptime
         #endif
         let fixedAperture = isFixedApertureCamera(device)
+        let fixedFocus = !device.isFocusModeSupported(.continuousAutoFocus) && !device.isFocusModeSupported(.autoFocus)
         let unchangedAuto = controlsAlreadyMatchAuto(instruction) {
             AutoState(exposureMode: device.exposureMode,
                       focusMode: device.focusMode,
@@ -180,7 +184,8 @@ struct CameraControlBinding: Sendable {
                       biasEV: device.exposureTargetBias,
                       focusPoint: instruction.focus.pointOfInterest == nil ? nil : device.focusPointOfInterest,
                       isApertureAutomatic: device.automaticallyAdjustsLensAperture,
-                      isFixedApertureCamera: fixedAperture)
+                      isFixedApertureCamera: fixedAperture,
+                      isFixedFocusCamera: fixedFocus)
         }
         #if DEBUG
         print("TruongCam timing control-auto-proof=\(Int((ProcessInfo.processInfo.systemUptime - proofBegan) * 1000))ms matched=\(unchangedAuto)")
@@ -296,8 +301,10 @@ struct CameraControlBinding: Sendable {
                 device.isWhiteBalanceModeSupported($0)
             }
 
-            // Focus.
+            // Focus. A fixed-focus lens has nothing to set for an Auto request.
             switch instruction.focus.mode {
+            case .continuousAuto where fixedFocus, .lockedAuto where fixedFocus:
+                break
             case .continuousAuto:
                 if let point = instruction.focus.pointOfInterest {
                     let desiredPoint = CGPoint(x: point.x, y: point.y)

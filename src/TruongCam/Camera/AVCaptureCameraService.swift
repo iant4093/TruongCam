@@ -146,6 +146,15 @@ actor AVCaptureCameraService: CameraServicing, CameraCapabilityProviding, Stagin
     /// Display-only handle for the preview layer; established once, read on main.
     private let displayBridge = PreviewDisplayBridge()
     private let sensorRotations = Mutex<CameraRotationAngles?>(nil)
+    /// Follows how the phone is held (gravity), so photos stay level when
+    /// Portrait Orientation Lock keeps the interface in portrait.
+    private let captureRotationCoordinator = Mutex<RotationCoordinatorBox?>(nil)
+    /// `@unchecked Sendable`: the coordinator is only read for its KVO-backed
+    /// angle property after creation; it is never mutated by the app.
+    final class RotationCoordinatorBox: @unchecked Sendable {
+        let coordinator: AVCaptureDevice.RotationCoordinator
+        init(_ coordinator: AVCaptureDevice.RotationCoordinator) { self.coordinator = coordinator }
+    }
     /// The serial analysis queue that owns the video-data delegate.
     private let analysisQueue = DispatchQueue(label: "com.iantruong.TruongCam.analysis", qos: .utility)
     /// Retained for the session's lifetime. REVIEW.md C08: no
@@ -558,7 +567,9 @@ actor AVCaptureCameraService: CameraServicing, CameraCapabilityProviding, Stagin
         }
 
         // Choose the physical camera and then ACTUALLY attach + configure it.
-        let chosenKind = desiredCamera
+        // A remembered lens can be missing on this iPhone (preferences restored
+        // from a phone with more lenses), so it falls back to the wide lens.
+        let chosenKind = desiredCamera.flatMap { desired in prepared.facts.contains(where: { $0.kind == desired }) ? desired : nil }
             ?? prepared.facts.first(where: { $0.kind == .wide })?.kind
             ?? prepared.facts[0].kind
         guard let chosenIndex = prepared.facts.firstIndex(where: { $0.kind == chosenKind }) else {
@@ -685,6 +696,8 @@ actor AVCaptureCameraService: CameraServicing, CameraCapabilityProviding, Stagin
                 portraitUpsideDown: Int(rotation.videoRotationAngleRelative(toDeviceOrientation: .portraitUpsideDown).rounded()),
                 landscapeLeft: Int(rotation.videoRotationAngleRelative(toDeviceOrientation: .landscapeLeft).rounded()),
                 landscapeRight: Int(rotation.videoRotationAngleRelative(toDeviceOrientation: .landscapeRight).rounded())) }
+            let rotationBox = RotationCoordinatorBox(rotation)
+            self.captureRotationCoordinator.withLock { $0 = rotationBox }
             func processedSelection() -> Result<CaptureTupleSelection, CaptureFailure> {
                 guard self.lifecycleOwnership.isCurrent(lifecycleAtPreparation), self.preparationOwnership.isCurrent(preparationToken), self.resetAuthorityAllowsNativeMutation(operationResetPass) else {
                     return .failure(CaptureFailure(kind: .cameraInterrupted(detail: "Processed photo preparation was superseded."), operation: "prepare.processed.owner"))
@@ -2432,7 +2445,14 @@ actor AVCaptureCameraService: CameraServicing, CameraCapabilityProviding, Stagin
             print("TruongCam timing native-ticket-phases snapshot=\(snapshotMS)ms ownership=\(ownershipMS)ms request=\(requestMS)ms handle=\(handleMS)ms enqueue=\(enqueueMS)ms capture=\(intent.captureID)")
         }
         #endif
-        let photoRotation = previewGeometry.flatMap { $0.configurationGeneration == generation ? $0.analysisRotationDegrees : nil }
+        let photoRotation = previewGeometry.flatMap { geometry -> Int? in
+            guard geometry.configurationGeneration == generation else { return nil }
+            let box = captureRotationCoordinator.withLock { $0 }
+            guard let angle = box?.coordinator.videoRotationAngleForHorizonLevelCapture, angle.isFinite else {
+                return geometry.analysisRotationDegrees
+            }
+            return (Int(angle.rounded()) % 360 + 360) % 360
+        }
         // The frozen intent owns output format. Capability discovery never
         // substitutes JPEG/HEIF for an unavailable Bayer request.
         let rawFormat = intent.fileFormat == .bayerDNG ? availableBayerFormats.first ?? 0 : 0

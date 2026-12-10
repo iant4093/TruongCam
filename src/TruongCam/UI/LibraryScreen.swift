@@ -615,7 +615,7 @@ struct LibraryCell: View {
             await thumbnail.loadAndWait(card: source, source: app.libraryThumbnailSource,
                 sourceRevision: app.libraryThumbnailRevision, rootState: app.libraryRootState)
         }
-        .onDisappear { thumbnail.cancel() }
+        .onDisappear { thumbnail.releaseGridImage() }
     }
 
     private var badgeSymbol: String {
@@ -965,7 +965,7 @@ struct SourceDetailView: View {
         !isDeleting && !app.photoMutationInProgress && !confirmingDelete
             && !isInspectorPresented && !isViewerFolderPresented
             && app.exportPresenter?.isPreparingExport != true
-            && app.exportPresenter?.ownsPresentation(.viewer) != true
+            && !(app.exportPresenter?.presented != nil && app.exportPresenter?.ownsPresentation(.viewer) == true)
     }
 
     private var currentPagingContext: ViewerPagingContext {

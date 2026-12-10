@@ -108,10 +108,13 @@ final class AppEnvironment {
     /// J07: the explicit Include-sidecars choice. DNG-only is the default; the user
     /// opts in per process, and the choice is carried into real preparation.
     static var includeExportSidecars = false
+    /// Observed mirror of the choice, so a toggle bound to it redraws when tapped.
+    private(set) var includesExportSidecars = false
 
     /// Sets the explicit sidecar choice used by every export route.
     func setIncludeExportSidecars(_ include: Bool) {
         Self.includeExportSidecars = include
+        includesExportSidecars = include
     }
 
     private(set) var librarySession: LibrarySessionCoordinator?
