@@ -360,6 +360,7 @@ final class CameraViewModel {
     private(set) var loupe: LoupeSnapshot?
     private(set) var pausedAids: [PausedPreviewAid] = []
     private(set) var analysisUnavailableReason: String?
+    @ObservationIgnored private var lastTransientAnalysisReason: String?
 
     // MARK: Save status
 
@@ -729,6 +730,9 @@ final class CameraViewModel {
         switch prepared {
         case .success(let snapshot):
             capability = snapshot
+            if let selected = snapshot.selectedCameraKind, selected != composition.preferredLens {
+                composition.preferredLens = selected
+            }
             switch snapshot.photoCaptureSupport {
             case .available(true):
                 break
@@ -1177,6 +1181,55 @@ final class CameraViewModel {
             if openPanel == .aperture { openPanel = nil }
         } else if !supportsAperture(aperture, exposureMode: exposure.mode) {
             aperture = .auto
+        }
+        reconcileControlsToCapability()
+    }
+
+    /// Lenses differ (fixed-focus front and ultra-wide cameras, other ISO and
+    /// shutter ranges), so a setting carried over from the previous lens is
+    /// fitted to the selected one instead of being refused there.
+    private func reconcileControlsToCapability() {
+        guard let format = activeFormat else { return }
+        let limits = format.exposureLimits
+        if limits.isValid {
+            if exposure.mode != .auto, !supportsExposureMode(exposure.mode) {
+                exposure = .auto
+            } else {
+                let duration = exposure.durationTargetSeconds.map {
+                    min(max($0, limits.minDurationSeconds), limits.maxDurationSeconds)
+                }
+                let iso = exposure.isoTarget.map { min(max($0, limits.minISO), limits.maxISO) }
+                let fitted: ExposureChoice
+                switch exposure {
+                case .auto: fitted = .auto
+                case .shutterPriority: fitted = .shutterPriority(durationSeconds: duration ?? limits.minDurationSeconds)
+                case .isoPriority: fitted = .isoPriority(iso: iso ?? limits.minISO)
+                case .manual: fitted = .manual(durationSeconds: duration ?? limits.minDurationSeconds, iso: iso ?? limits.minISO)
+                }
+                if fitted != exposure { exposure = fitted }
+            }
+            if biasEV.isFinite {
+                let fittedBias = min(max(biasEV, limits.minBiasEV), limits.maxBiasEV)
+                if fittedBias != biasEV { biasEV = fittedBias }
+            }
+        }
+        let focusLimits = format.focusLimits
+        var point = focus.pointOfInterest
+        if point != nil, !focusLimits.supportsPointOfInterest { point = nil }
+        switch focus.mode {
+        case .manual where !focusLimits.supportsCustomLensPosition,
+             .lockedAuto where !focusLimits.supportsAutoFocus:
+            focus = FocusIntent(mode: .continuousAuto, position: nil, pointOfInterest: point)
+        default:
+            if point != focus.pointOfInterest {
+                focus = FocusIntent(mode: focus.mode, position: focus.position, pointOfInterest: point)
+            }
+        }
+        if whiteBalance.mode == .manual {
+            switch format.whiteBalanceLimits {
+            case .available(_, let supportsCustomGains, _) where supportsCustomGains: break
+            default: whiteBalance = WhiteBalanceIntent(mode: .auto, temperatureAndTint: nil)
+            }
         }
     }
 
@@ -2124,8 +2177,18 @@ final class CameraViewModel {
                       snapshot.magnification == LoupeRenderer.effectiveMagnification(composition.loupeMagnification) else { return }
             }
             loupe = snapshot
-        case .analysisUnavailable(let reason):
+        case .analysisUnavailable(let reason, let isTransient):
             guard isPreviewConnectionStable else { return }
+            if isTransient {
+                // One sample could not feed one aid (a loupe frame from before
+                // a drag, an empty mask). Latching that would switch every aid
+                // off until relaunch, so it is only noted once per reason.
+                if lastTransientAnalysisReason != reason {
+                    lastTransientAnalysisReason = reason
+                    AppDiagnostics.record(reason, operation: "camera.previewTools")
+                }
+                return
+            }
             if analysisUnavailableReason != reason { AppDiagnostics.record(reason, operation: "camera.previewTools") }
             analysisUnavailableReason = reason
             // This disclosure can arrive before the typed lifecycle stream.
@@ -3210,7 +3273,9 @@ extension CameraViewModel {
     }
     func hardwareConfiguration(enabled: Bool) -> HardwareControlConfiguration {
         let generation = capability.generation
-        let observation = currentHardwareObservation
+        // Read only by the setting pickers. Reading it for the default lens
+        // chooser made the whole camera screen redraw with every 4 Hz readback.
+        var observation: AppliedControlSnapshot? { currentHardwareObservation }
         func numbers(_ kind: HardwareControlKind, _ title: String, _ symbol: String,
                      _ values: [Double], selected: Double?, observed: Double? = nil, automatic: Bool = true) -> HardwareControlSelection? {
             let values = values.filter { $0.isFinite }

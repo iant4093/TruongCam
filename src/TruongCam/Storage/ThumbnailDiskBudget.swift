@@ -3,14 +3,18 @@ import Foundation
 /// Only disposable, hashed thumbnail files are eligible. All callers already
 /// run on the scoped display I/O worker; no maintenance runs per preview frame.
 final class ThumbnailDiskBudget: @unchecked Sendable {
-    static let defaultBytes = 32 * 1024 * 1024
+    /// Grid tiles are stored as JPEG (tens of KB each), so this keeps a large
+    /// library's worth instead of developing RAW originals again while
+    /// scrolling. It lives in Caches, which iOS can purge.
+    static let defaultBytes = 160 * 1024 * 1024
+    static let defaultEntries = 5_000
     private static let lock = NSLock()
     let directory: URL
     let budget: Int
     let entryLimit: Int
     private var hasTrimmed = false
 
-    init(directory: URL, bytes: Int = defaultBytes, entries: Int = 256) {
+    init(directory: URL, bytes: Int = defaultBytes, entries: Int = defaultEntries) {
         self.directory = directory.standardizedFileURL
         budget = max(0, bytes); entryLimit = max(0, entries)
     }
@@ -41,6 +45,11 @@ final class ThumbnailDiskBudget: @unchecked Sendable {
         guard (try? data.write(to: destination, options: .atomic)) != nil else { return }
         hasTrimmed = true
         trimLocked()
+    }
+    /// Marks an entry as recently shown, so eviction drops the least recently
+    /// used tiles rather than the oldest written ones.
+    func markUsed(_ url: URL) {
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
     }
     func canRead(_ url: URL) -> Bool {
         guard regularRoot(), url.deletingLastPathComponent().standardizedFileURL.path == directory.path,

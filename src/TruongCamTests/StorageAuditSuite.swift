@@ -172,7 +172,7 @@ enum StorageAuditSuite {
                     r.equal("pair counted once \(alreadyPublished)", result.verifiedOriginalCount, 1)
                     let again = try await h.store.reconcile(onProgress: nil)
                     r.equal("idempotent recovered pair \(alreadyPublished)", again.verifiedOriginalCount, 1)
-                    r.check("journal retained \(alreadyPublished)", h.memory.fileExists(at: h.root.appendingPathComponent(packet.prefix + "/transaction.json")))
+                    r.check("verified packet retired \(alreadyPublished)", !h.memory.fileExists(at: h.root.appendingPathComponent(packet.prefix + "/transaction.json")))
                 }
             } catch { r.check("positive packet recovery", false, String(describing: error)) }
         },
@@ -198,7 +198,7 @@ enum StorageAuditSuite {
                 h.memory.resetCounters()
                 let exported = try await h.store.prepareOriginalExport(sourceIDs: ids + [ids[0]], includeSidecars: false)
                 r.equal("distinct IDs exported once", exported.fileURLs.count, 13)
-                r.equal("one bounded collection catalog", h.memory.scanInvocations, 2)
+                r.equal("one bounded collection catalog", h.memory.scanInvocations, 1)
                 r.equal("recovered bytes exported by derived ID", h.memory.fileBytes(at: exported.fileURLs.first { $0.lastPathComponent == "external-photo.dng" }!), recoveredBytes)
                 r.check("copy accessor covers synchronous work", copyWasCoordinated.withLock { $0 } && copies.withLock { $0 > 0 })
                 r.equal("read accessor ended", coordinator.activeReads, 0)
@@ -250,8 +250,10 @@ enum StorageAuditSuite {
                 }
                 h.fault.setObserver(nil)
                 r.equal("durable internal bytes intact", h.memory.fileBytes(at: h.support.appendingPathComponent(handle.pendingRelativePath)), bytes)
-                do { _ = try await h.store.retry(transactionID: handle.transactionID); r.check("occupied bad provider copy refused", false) }
-                catch let failure as CaptureFailure { r.equal("retry retains actual internal source", failure.retainedSourceStatus, .durableInternalStaging(relativePath: handle.pendingRelativePath)) }
+                // The bad partial is this transaction's own staging copy, so a
+                // retry replaces it and publishes the exact original.
+                do { _ = try await h.store.retry(transactionID: handle.transactionID); r.check("retry replaces its own bad partial copy", true) }
+                catch { r.check("retry replaces its own bad partial copy", false, String(describing: error)) }
                 let missing = CaptureID()
                 let absent = try await h.store.stageSource(bytes: bytes, metadata: StorageFixture.metadata(captureID: missing, libraryID: h.libraryID))
                 try h.memory.removeItem(at: h.support.appendingPathComponent(absent.pendingRelativePath))

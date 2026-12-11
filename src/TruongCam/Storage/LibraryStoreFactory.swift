@@ -81,6 +81,10 @@ enum LibraryStoreFactory {
         if let support = supportDirectory() {
             ThumbnailDiskBudget(directory: directory).adoptLegacy(from: support.appendingPathComponent("ThumbnailCache", isDirectory: true))
         }
-        return ThumbnailService(rootURLProvider: { nil }, diskCacheDirectory: directory)
+        let service = ThumbnailService(rootURLProvider: { nil }, diskCacheDirectory: directory)
+        // A memory warning drops the in-memory thumbnail cache instead of
+        // letting iOS end the app (3-4 GB iPhones in particular).
+        service.installMemoryPressureMonitor()
+        return service
     }
 }

@@ -130,7 +130,8 @@ enum CacheReadBoundsSuite {
                     r.equal("real decoded fingerprint unchanged", fingerprint, expectedFingerprint)
                 } else { r.check("real bounded decode remains available", false) }
                 let repaired = try FileManager.default.attributesOfItem(atPath: entry.path)
-                r.equal("cache replaced by bounded raster", (repaired[.size] as? NSNumber)?.intValue, 8 + 64 * 48 * 4)
+                let repairedSize = (repaired[.size] as? NSNumber)?.intValue ?? 0
+                r.check("cache replaced by bounded compressed tile", repairedSize > 4 && repairedSize < 8 + 64 * 48 * 4, "\(repairedSize)")
                 r.equal("original remains unchanged", try Data(contentsOf: source), before)
             } catch { r.check("shipping bounded cache repair", false, String(describing: error)) }
         }

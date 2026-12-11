@@ -121,7 +121,8 @@ final class AnalysisSampleBufferHandler: NSObject, AVCaptureVideoDataOutputSampl
         guard displayBridge?.shouldDeferAnalysisForPhoto != true else { return }
         guard displayBridge?.shouldDeferAnalysisForCameraPreparation != true else { return }
         let analysisHz = AnalysisRateLimits.nativeAcquisitionHz(masksEnabled: stamp.masksEnabled,
-            loupeEnabled: loupeRequest != nil)
+            loupeEnabled: loupeRequest != nil, thermalState: ProcessInfo.processInfo.thermalState,
+            lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
         guard instant - lastAnalysisInstant >= 1.0 / analysisHz - 0.001 else { return }
         // Backpressured callbacks still acknowledge the current preview, but
         // must not lock/inspect another native plane while cold owned work runs.
@@ -171,18 +172,36 @@ final class AnalysisSampleBufferHandler: NSObject, AVCaptureVideoDataOutputSampl
         // Every byte is overwritten before publication. Avoid zero-filling the
         // same bounded planes first, especially while a graph writer is waiting
         // for this borrowed native read to drain.
-        let ownedLuma = [UInt8](unsafeUninitializedCapacity: width * height) { out, initializedCount in
+        //
+        // No aid needs more than a few hundred pixels except the loupe, which
+        // shows native detail. Copying a whole 12 MP plane 15-30 times a second
+        // only to shrink it to 320 px heated older iPhones, so without a loupe
+        // every `step`-th row and column is taken instead.
+        let step = loupeRequest == nil ? max(1, max(width, height) / 1024) : 1
+        let ownedWidth = step == 1 ? width : (width / step) & ~1
+        let ownedHeight = step == 1 ? height : (height / step) & ~1
+        let ownedLuma = [UInt8](unsafeUninitializedCapacity: ownedWidth * ownedHeight) { out, initializedCount in
             guard let destination = out.baseAddress else { return }
-            for row in 0..<height {
-                memcpy(destination + row * width, base + row * bytesPerRow, width)
+            if step == 1 {
+                for row in 0..<height {
+                    memcpy(destination + row * width, base + row * bytesPerRow, width)
+                }
+            } else {
+                let source = base.assumingMemoryBound(to: UInt8.self)
+                for row in 0..<ownedHeight {
+                    let sourceRow = source + row * step * bytesPerRow
+                    let destinationRow = destination + row * ownedWidth
+                    for column in 0..<ownedWidth { destinationRow[column] = sourceRow[column * step] }
+                }
             }
-            initializedCount = width * height
+            initializedCount = ownedWidth * ownedHeight
         }
         #if DEBUG
         let lumaCopyEnded = ProcessInfo.processInfo.systemUptime
         #endif
         let rgbSource = (stamp.histogramEnabled || transition != nil || loupeRequest != nil)
-            ? Self.copyHistogramChroma(pixelBuffer: pixelBuffer) : nil
+            ? Self.copyHistogramChroma(pixelBuffer: pixelBuffer, step: step,
+                                       lumaWidth: ownedWidth, lumaHeight: ownedHeight) : nil
         #if DEBUG
         let chromaCopyEnded = ProcessInfo.processInfo.systemUptime
         #endif
@@ -224,7 +243,7 @@ final class AnalysisSampleBufferHandler: NSObject, AVCaptureVideoDataOutputSampl
         defer { if !consumerOwnsAdmission { admission.endFrame() } }
         beforeOwnedAnalysis()
         guard admitOwnedAnalysis(stamp, loupeRequest: loupeRequest) else { return }
-        if let transition, let samples = rgbSource?.transition(luma: ownedLuma, width: width, height: height) {
+        if let transition, let samples = rgbSource?.transition(luma: ownedLuma, width: ownedWidth, height: ownedHeight) {
             displayBridge?.enqueuePreviewBuffer(PendingPreviewTransition(samples: samples,
                 geometry: transition.geometry, instant: transition.instant))
         }
@@ -232,8 +251,8 @@ final class AnalysisSampleBufferHandler: NSObject, AVCaptureVideoDataOutputSampl
         let downsampleBegan = ProcessInfo.processInfo.systemUptime
         #endif
         var outcome = ownedLuma.withUnsafeBufferPointer { luma in
-            PreviewAnalysisMath.downsampleLuma(from: luma, width: width, height: height,
-                bytesPerRow: width, range: declared, targetLongEdge: stamp.masksEnabled ? 384 : 320, scratch: scratch,
+            PreviewAnalysisMath.downsampleLuma(from: luma, width: ownedWidth, height: ownedHeight,
+                bytesPerRow: ownedWidth, range: declared, targetLongEdge: stamp.masksEnabled ? 384 : 320, scratch: scratch,
                 configurationGeneration: stamp.configuration, geometryGeneration: stamp.layout,
                 capturedAtUTC: capturedAtUTC, useAccelerate: true)
         }
@@ -249,12 +268,12 @@ final class AnalysisSampleBufferHandler: NSObject, AVCaptureVideoDataOutputSampl
             #if DEBUG
             let histogramBegan = ProcessInfo.processInfo.systemUptime
             #endif
-            sample.rgbHistogram = stamp.histogramEnabled ? rgbSource?.histogram(luma: ownedLuma, width: width, height: height) : nil
+            sample.rgbHistogram = stamp.histogramEnabled ? rgbSource?.histogram(luma: ownedLuma, width: ownedWidth, height: ownedHeight) : nil
             // Every native sample requires the real color path when used as a
             // loupe. Missing/unsupported chroma never becomes a grayscale crop.
             sample.requiresColorLoupe = true
             if let loupeRequest, let rgbSource {
-                sample.colorLoupe = LoupeRenderer.renderColor(luma: ownedLuma, width: width, height: height,
+                sample.colorLoupe = LoupeRenderer.renderColor(luma: ownedLuma, width: ownedWidth, height: ownedHeight,
                     chroma: rgbSource.bytes, chromaWidth: rgbSource.width, chromaHeight: rgbSource.height,
                     range: rgbSource.range, matrix: rgbSource.matrix, request: loupeRequest, capturedAtUTC: capturedAtUTC)
             }
@@ -333,7 +352,8 @@ final class AnalysisSampleBufferHandler: NSObject, AVCaptureVideoDataOutputSampl
     }
 
     /// Caller holds the native lock. Copy bytes only; RGB math belongs to owned work.
-    static func copyHistogramChroma(pixelBuffer: CVPixelBuffer) -> OwnedHistogramChroma? {
+    static func copyHistogramChroma(pixelBuffer: CVPixelBuffer, step: Int = 1,
+                                    lumaWidth: Int = 0, lumaHeight: Int = 0) -> OwnedHistogramChroma? {
         let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
         guard format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
                 || format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -349,6 +369,28 @@ final class AnalysisSampleBufferHandler: NSObject, AVCaptureVideoDataOutputSampl
         else if tag.map({ CFEqual($0, kCVImageBufferYCbCrMatrix_ITU_R_601_4) }) == true { matrix = .itu601 }
         else if tag.map({ CFEqual($0, kCVImageBufferYCbCrMatrix_ITU_R_2020) }) == true { matrix = .itu2020 }
         else { return nil }
+        if step > 1 {
+            // Matches a luma plane taken every `step`-th pixel: one CbCr pair
+            // per 2x2 block of that smaller plane.
+            let outWidth = lumaWidth / 2, outHeight = lumaHeight / 2
+            guard outWidth > 0, outHeight > 0,
+                  (outWidth - 1) * step < width, (outHeight - 1) * step < height else { return nil }
+            let source = address.assumingMemoryBound(to: UInt8.self)
+            let bytes = [UInt8](unsafeUninitializedCapacity: outWidth * outHeight * 2) { out, initializedCount in
+                guard let destination = out.baseAddress else { return }
+                for row in 0..<outHeight {
+                    let sourceRow = source + row * step * stride
+                    let destinationRow = destination + row * outWidth * 2
+                    for column in 0..<outWidth {
+                        destinationRow[column * 2] = sourceRow[column * step * 2]
+                        destinationRow[column * 2 + 1] = sourceRow[column * step * 2 + 1]
+                    }
+                }
+                initializedCount = outWidth * outHeight * 2
+            }
+            return OwnedHistogramChroma(bytes: bytes, width: outWidth, height: outHeight,
+                range: format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ? .full : .video, matrix: matrix)
+        }
         let bytes = [UInt8](unsafeUninitializedCapacity: width * height * 2) { out, initializedCount in
             guard let destination = out.baseAddress else { return }
             for row in 0..<height { memcpy(destination + row * width * 2, address + row * stride, width * 2) }

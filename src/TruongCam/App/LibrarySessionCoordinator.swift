@@ -223,7 +223,10 @@ final class LibrarySessionCoordinator {
                 }
                 guard let next = page.nextCursor else { break }
                 cursor = next
-                if totalUpserted >= MetadataBounds.maxSequenceSources * 8 {
+                // The store's own scan ceiling already bounds a reconcile. This
+                // stop used to sit near 8,000 photos, so larger libraries never
+                // showed their older photos however often they refreshed.
+                if totalUpserted >= 100_000 {
                     // A bounded stop, reported rather than presented as complete.
                     scanWasTruncated = true
                     break
@@ -287,6 +290,27 @@ final class LibrarySessionCoordinator {
             AppDiagnostics.record(error, operation: "library.ingestCommitted")
             issues.append("Your photo was saved, but the gallery couldn't update. Refresh the library to see it.")
         }
+    }
+
+    /// Takes photos just moved to Recently Deleted out of the gallery index,
+    /// instead of rescanning and re-reading every photo in the library after
+    /// each delete. Falls back to the full rebuild if the index can't do it.
+    func removeTrashedFromIndex(_ captureIDs: [CaptureID], sequences: Set<SequenceID>) async {
+        guard !captureIDs.isEmpty else { return }
+        let root = rootAuthority, selection = selectionOperation
+        await indexWriter.acquire()
+        var removed = false
+        if !Task.isCancelled, rootAuthority == root, selectionOperation == selection {
+            do {
+                try await index.remove(captureIDs: captureIDs)
+                removed = true
+            } catch {
+                AppDiagnostics.record(error, operation: "library.removeTrashed")
+            }
+        }
+        await indexWriter.release()
+        guard removed else { await rebuildIndex(); return }
+        for sequenceID in sequences { await refreshSequenceSummary(sequenceID) }
     }
 
     /// Read one final document after receipt ingestion, rather than rescan the

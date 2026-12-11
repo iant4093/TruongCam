@@ -402,6 +402,8 @@ enum ExposureModelSuite {
                 r.equal("1/125", ExposureFormatting.duration(1.0 / 125.0), "1/125s")
                 r.equal("1/8000", ExposureFormatting.duration(1.0 / 8000.0), "1/8000s")
                 r.equal("2 seconds", ExposureFormatting.duration(2.0), "2s")
+                r.equal("third stop below a second", ExposureFormatting.duration(1.0 / 2.5), "1/2.5s")
+                r.equal("third stop near a second", ExposureFormatting.duration(1.0 / 1.3), "1/1.3s")
                 r.equal("non-finite", ExposureFormatting.duration(.nan), "—")
                 r.equal("zero", ExposureFormatting.duration(0), "—")
                 r.equal("negative", ExposureFormatting.duration(-1), "—")

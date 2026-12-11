@@ -611,7 +611,9 @@ struct SystemDNGPhotoLibrary: DNGPhotoLibraryWriting {
                     let options = PHAssetResourceCreationOptions()
                     options.originalFilename = url.lastPathComponent
                     options.contentType = UTType(filenameExtension: url.pathExtension)
-                    options.shouldMoveFile = false
+                    // Each URL is a verified scratch copy owned by this import, so
+                    // Photos may take it instead of writing a second full copy.
+                    options.shouldMoveFile = true
                     PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: url, options: options)
                 }
             } completionHandler: { success, error in

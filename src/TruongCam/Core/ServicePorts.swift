@@ -365,12 +365,21 @@ protocol LibraryIndexing: Sendable {
     func upsert(scanned: [LibrarySourceCard]) async throws
     func updateSequences(_ summaries: [SequenceSummary]) async throws
     func markUnavailable(captureID: CaptureID, reason: String) async throws
+    /// Drops rows for originals that left the gallery (moved to Recently Deleted).
+    func remove(captureIDs: [CaptureID]) async throws
     func firstPage(size: Int) async throws -> LibraryPage
     func page(after cursor: LibraryCursor, size: Int) async throws -> LibraryPage
     func detail(captureID: CaptureID) async throws -> LibrarySourceCard?
     func sources(inSequence sequenceID: SequenceID) async throws -> [LibrarySourceCard]
     func dayGroupCounts() async throws -> [DayGroupCount]
     func totalCommittedOriginalCount() async throws -> Int
+}
+
+extension LibraryIndexing {
+    /// Indexes that cannot drop single rows make the caller rebuild instead.
+    func remove(captureIDs: [CaptureID]) async throws {
+        throw CaptureFailure(kind: .metadataInvalid(detail: "This index rebuilds instead of removing rows."), operation: "index.remove")
+    }
 }
 
 struct DayGroupCount: Hashable, Sendable {

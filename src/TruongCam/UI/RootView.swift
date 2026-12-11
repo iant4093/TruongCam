@@ -26,6 +26,11 @@ struct RootView: View {
         .onChange(of: app.canFinishLaunchPreparation, initial: true) { _, ready in
             if ready { app.finishLaunchPreparationIfReady() }
         }
+        // An interval or burst sequence runs for minutes with nobody touching
+        // the screen. Auto-lock would background the app and interrupt it.
+        .onChange(of: app.camera?.isSequenceRunning == true, initial: true) { _, running in
+            UIApplication.shared.isIdleTimerDisabled = running
+        }
         .tint(.accentColor)
         .background(Color.black.ignoresSafeArea())
         // R04: one clearly labeled export setting, visible from root/library/sequence
@@ -35,7 +40,7 @@ struct RootView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Toggle(isOn: Binding(
-                        get: { AppEnvironment.includeExportSidecars },
+                        get: { app.includesExportSidecars },
                         set: { app.setIncludeExportSidecars($0) })) {
                         Text("Include sidecar files")
                         Text("Photo originals only when off (default)")
