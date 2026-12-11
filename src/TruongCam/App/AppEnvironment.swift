@@ -839,7 +839,7 @@ final class AppEnvironment {
         await Task.yield()
         await librarySession.removeTrashedFromIndex(cards.map(\.captureID),
             sequences: Set(cards.compactMap(\.sequenceID)))
-        await library?.loadFirstPage()
+        await library?.reloadLoadedPages()
         if let sequenceID = openSequenceID { await library?.selectSequence(sequenceID) }
     }
 
@@ -851,7 +851,7 @@ final class AppEnvironment {
         defer { print("TruongCam timing photo-mutation-refresh=\(Int((ProcessInfo.processInfo.systemUptime-began)*1000))ms") }
         #endif
         await librarySession?.refreshAfterFilesChange()
-        await library?.loadFirstPage()
+        await library?.reloadLoadedPages()
         if let sequenceID = openSequenceID { await library?.selectSequence(sequenceID) }
     }
 
@@ -859,7 +859,7 @@ final class AppEnvironment {
         guard !photoMutationInProgress else { return }
         Task {
             await librarySession?.refreshAfterFilesChange()
-            await library?.loadFirstPage()
+            await library?.reloadLoadedPages()
         }
     }
 

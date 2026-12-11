@@ -213,6 +213,45 @@ final class LibraryViewModel {
         }
     }
 
+    /// Reloads after a delete or refresh without shrinking the grid back to
+    /// its first page, so the gallery keeps the place the user scrolled to.
+    /// All pages are read first and published together.
+    func reloadLoadedPages() async {
+        let pages = loadedPageCount
+        guard pages > 1, let index, !Task.isCancelled else { await loadFirstPage(); return }
+        let root = prepareReadRoot()
+        guard canReadIndex else { return }
+        let operation = UUID(); pageOperation = operation
+        isLoading = true
+        defer { if pageOperation == operation { isLoading = false } }
+        do {
+            let first = try await index.firstPage(size: pageSize)
+            guard ownsPage(operation, root: root), pageMatchesRoot(first, root: root) else { return }
+            var cards = first.cards, next = first.nextCursor, loaded = 1
+            while loaded < pages, let after = next {
+                let page = try await index.page(after: after, size: pageSize)
+                guard ownsPage(operation, root: root), pageMatchesRoot(page, root: root) else { return }
+                cards += page.cards; next = page.nextCursor; loaded += 1
+            }
+            let total: Int
+            if let snapshotCount = first.totalCommittedOriginalCount { total = snapshotCount }
+            else { total = try await index.totalCommittedOriginalCount() }
+            guard ownsPage(operation, root: root), total >= 0 else { return }
+            cursor = next
+            hasMorePages = next != nil
+            pageLoadFailure = nil
+            loadedPageCount = loaded
+            rebuildGroups(from: cards)
+            individualOriginalCount = total
+            newestOriginal = first.newestOriginal
+            newestOriginalRoot = root
+        } catch {
+            // An index that changed mid-read starts over from the first page.
+            guard ownsPage(operation, root: root) else { return }
+            await loadFirstPage()
+        }
+    }
+
     func loadNextPage() async {
         guard let index, !Task.isCancelled else { return }
         let root = prepareReadRoot()
