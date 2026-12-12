@@ -525,6 +525,7 @@ final class ThumbnailService: ThumbnailProviding, @unchecked Sendable {
     func clearDiskCache() {
         guard FileManager.default.fileExists(atPath: diskCacheDirectory.path) else { return }
         do { try FileManager.default.removeItem(at: diskCacheDirectory) } catch { /* disposable */ }
+        diskBudget.forgetFolder()
     }
 
     /// Installs the system memory-pressure monitor so a warning clears the

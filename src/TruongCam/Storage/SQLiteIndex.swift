@@ -253,28 +253,74 @@ actor SQLiteIndex: LibraryIndexing {
             try execute("BEGIN IMMEDIATE")
             do {
                 for summary in summaries {
-                    try execute("""
-                    INSERT OR REPLACE INTO sequences
-                    (sequenceID, kind, plannedCount, committedCount, missingIndices, failedIndices,
-                     skippedDeadlineCount, status, startedAtUTC)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, bind: [
-                        .text(summary.sequenceID.description),
-                        .text(summary.kind.rawValue),
-                        .int(summary.plannedCount),
-                        .int(summary.committedCount),
-                        .text(Self.encodeIndices(summary.missingIndices)),
-                        .text(Self.encodeIndices(summary.failedIndices)),
-                        .int(summary.skippedDeadlineCount),
-                        .text(summary.status.rawValue),
-                        .double(summary.startedAtUTC.timeIntervalSince1970),
-                    ])
+                    try writeSequence(summary)
                 }
                 try execute("COMMIT")
             } catch {
                 try? execute("ROLLBACK")
                 throw error
             }
+        }
+    }
+
+    private func writeSequence(_ summary: SequenceSummary) throws {
+        try execute("""
+        INSERT OR REPLACE INTO sequences
+        (sequenceID, kind, plannedCount, committedCount, missingIndices, failedIndices,
+         skippedDeadlineCount, status, startedAtUTC)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, bind: [
+            .text(summary.sequenceID.description),
+            .text(summary.kind.rawValue),
+            .int(summary.plannedCount),
+            .int(summary.committedCount),
+            .text(Self.encodeIndices(summary.missingIndices)),
+            .text(Self.encodeIndices(summary.failedIndices)),
+            .int(summary.skippedDeadlineCount),
+            .text(summary.status.rawValue),
+            .double(summary.startedAtUTC.timeIntervalSince1970),
+        ])
+    }
+
+    /// One transaction for the whole rebuild. Clearing the index and refilling
+    /// it in separate steps let the gallery read a nearly empty library while a
+    /// large folder was being checked, so its grid shrank and jumped mid-scroll.
+    func replaceAll(libraryID: LibraryID, generation: RootGeneration,
+                    cards: [LibrarySourceCard], sequences: [SequenceSummary],
+                    isCurrent: @escaping @Sendable () async -> Bool) async throws {
+        try withDatabase { _ in
+            self.indexRevision = UUID()
+            try execute("BEGIN IMMEDIATE")
+            do {
+                try execute("DELETE FROM sources")
+                try execute("DELETE FROM sequences")
+                try execute("DELETE FROM meta")
+                try insertMeta(key: "libraryID", value: libraryID.description)
+                try insertMeta(key: "generation", value: String(generation.value))
+                for card in cards { try self.writeCard(card) }
+                for summary in sequences { try writeSequence(summary) }
+                try execute("COMMIT")
+            } catch {
+                do { try execute("ROLLBACK") } catch { /* the original failure is reported */ }
+                throw error
+            }
+            self.libraryID = libraryID
+            self.generation = generation
+        }
+    }
+
+    /// The saved index survives relaunch; only the in-process grant number
+    /// changes. Relabel it for the same library so launch can show the saved
+    /// gallery at once instead of waiting for the whole folder to be read again.
+    func adoptSavedIndex(libraryID: LibraryID, generation: RootGeneration) async throws -> Bool {
+        try withDatabase { _ in
+            guard self.libraryID == libraryID else { return false }
+            if self.generation != generation {
+                try insertMeta(key: "generation", value: String(generation.value))
+                self.generation = generation
+                self.indexRevision = UUID()
+            }
+            return true
         }
     }
 

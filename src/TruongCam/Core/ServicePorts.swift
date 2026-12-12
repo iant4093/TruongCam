@@ -367,6 +367,16 @@ protocol LibraryIndexing: Sendable {
     func markUnavailable(captureID: CaptureID, reason: String) async throws
     /// Drops rows for originals that left the gallery (moved to Recently Deleted).
     func remove(captureIDs: [CaptureID]) async throws
+    /// Replaces everything with one reconcile's records. An index that can do
+    /// it in one write never shows the gallery a half-rebuilt library; one that
+    /// writes in steps stops between them once `isCurrent` turns false.
+    func replaceAll(libraryID: LibraryID, generation: RootGeneration,
+                    cards: [LibrarySourceCard], sequences: [SequenceSummary],
+                    isCurrent: @escaping @Sendable () async -> Bool) async throws
+    /// Keeps the saved index of the same library readable under the current
+    /// grant, so the gallery can show it while the folder is checked again.
+    /// False when the saved index belongs to another library or to none.
+    func adoptSavedIndex(libraryID: LibraryID, generation: RootGeneration) async throws -> Bool
     func firstPage(size: Int) async throws -> LibraryPage
     func page(after cursor: LibraryCursor, size: Int) async throws -> LibraryPage
     func detail(captureID: CaptureID) async throws -> LibrarySourceCard?
@@ -380,6 +390,20 @@ extension LibraryIndexing {
     func remove(captureIDs: [CaptureID]) async throws {
         throw CaptureFailure(kind: .metadataInvalid(detail: "This index rebuilds instead of removing rows."), operation: "index.remove")
     }
+
+    func replaceAll(libraryID: LibraryID, generation: RootGeneration,
+                    cards: [LibrarySourceCard], sequences: [SequenceSummary],
+                    isCurrent: @escaping @Sendable () async -> Bool) async throws {
+        try await reset(libraryID: libraryID, generation: generation)
+        guard await isCurrent() else { return }
+        for batch in cards.tcChunked(into: MetadataBounds.maxScanBatchEntries) {
+            try await upsert(scanned: batch)
+            guard await isCurrent() else { return }
+        }
+        try await updateSequences(sequences)
+    }
+
+    func adoptSavedIndex(libraryID: LibraryID, generation: RootGeneration) async throws -> Bool { false }
 }
 
 struct DayGroupCount: Hashable, Sendable {
