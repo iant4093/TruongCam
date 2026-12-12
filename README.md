@@ -153,3 +153,5 @@ GitHub Actions are pinned to commit SHAs and Dependabot checks them weekly. CI u
 ├── .swiftlint.yml         Focused correctness rules
 └── README.md
 ```
+
+TruongCam is licensed under the [MIT License](LICENSE).
