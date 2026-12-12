@@ -127,6 +127,7 @@ final class LibrarySessionCoordinator {
         switch outcome {
         case .initialized, .opened:
             let selected = rootAuthority
+            if case .opened = outcome { await showSavedIndex(operation: operation) }
             await rebuildIndex()
             return selectionOperation == operation && rootAuthority == selected && !Task.isCancelled
         case .readOnlyNewerSchema(let found, let supported):
@@ -166,6 +167,30 @@ final class LibrarySessionCoordinator {
         }
     }
 
+    /// Called when the saved index of the reopened library can be shown while
+    /// the folder is read again.
+    @ObservationIgnored var onSavedIndexAvailable: (@MainActor () async -> Void)?
+
+    /// Reading a large folder again takes seconds. The index saved last time is
+    /// the same library, so the gallery and the camera's latest-photo button
+    /// show it right away; the rebuild then replaces it in one step.
+    private func showSavedIndex(operation: UUID) async {
+        guard let onSavedIndexAvailable, case .writable(let libraryID, let generation) = store.rootState else { return }
+        let root = rootAuthority
+        await indexWriter.acquire()
+        var adopted = false
+        if selectionOperation == operation, rootAuthority == root, !Task.isCancelled {
+            do {
+                adopted = try await index.adoptSavedIndex(libraryID: libraryID, generation: generation)
+            } catch {
+                AppDiagnostics.record(error, operation: "library.savedIndex")
+            }
+        }
+        await indexWriter.release()
+        guard adopted, selectionOperation == operation, rootAuthority == root, !Task.isCancelled else { return }
+        await onSavedIndexAvailable()
+    }
+
     /// Reconciles the root and replaces the derived index with what the files
     /// actually contain. Safe to call repeatedly.
     func rebuildIndex() async {
@@ -198,15 +223,14 @@ final class LibrarySessionCoordinator {
             }
 
             let generation = reconciled.generation
-            try await index.reset(libraryID: reconciled.libraryID, generation: generation)
-            guard ownsRebuild(operation, root: root) else { return }
 
-            // Enumerate EVERY reconciled record (extant and missing) and page it
-            // into the index in bounded batches. REVIEW.md S10: using only the
+            // Enumerate EVERY reconciled record (extant and missing) in bounded
+            // pages. REVIEW.md S10: using only the
             // extant DNGs dropped missing originals so they vanished from the
             // gallery, and the loop must ADVANCE its cursor or it re-upserts the
             // same records forever.
             var cursor: ScanCursor?
+            var cards: [LibrarySourceCard] = []
             var totalUpserted = 0
             var scanWasTruncated = false
             while true {
@@ -216,11 +240,8 @@ final class LibrarySessionCoordinator {
                 guard page.cards.allSatisfy({ $0.libraryID == reconciled.libraryID }) else {
                     throw CaptureFailure(kind: .metadataInvalid(detail: "A library page belongs to another folder."), operation: "rebuildIndex.page")
                 }
-                if !page.cards.isEmpty {
-                    try await index.upsert(scanned: page.cards)
-                    guard ownsRebuild(operation, root: root) else { return }
-                    totalUpserted += page.cards.count
-                }
+                cards += page.cards
+                totalUpserted += page.cards.count
                 guard let next = page.nextCursor else { break }
                 cursor = next
                 // The store's own scan ceiling already bounds a reconcile. This
@@ -234,10 +255,15 @@ final class LibrarySessionCoordinator {
             }
             // Metadata issues are carried by each recovered classification.
             // They do not mean that the extant original bytes are unavailable.
-            // The index reset also clears sequence summaries. Publish the actual
-            // reconciled documents so complete/partial/restoration state survives
-            // reconnect instead of falling back to an invented interrupted row.
-            try await index.updateSequences(reconciled.sequences)
+            // Publish the actual reconciled sequence documents so complete/partial/
+            // restoration state survives reconnect. The whole replacement is one
+            // index write, so the gallery keeps showing the former index until
+            // the new one is complete instead of an emptied index filling page by page.
+            try await index.replaceAll(libraryID: reconciled.libraryID, generation: generation,
+                                       cards: cards, sequences: reconciled.sequences,
+                                       isCurrent: { @MainActor [weak self] in
+                                           self?.ownsRebuild(operation, root: root) ?? false
+                                       })
             guard ownsRebuild(operation, root: root) else { return }
             for issue in reconciled.issues {
                 AppDiagnostics.record(issue, operation: "library.reconcile")

@@ -272,7 +272,9 @@ final class LibraryViewModel {
             // A rebuilt/updated disposable index is ordinary metadata churn.
             // Replace the old page set; do not append into its former cursor or
             // present a file-provider error for an index-only revision change.
-            await loadFirstPage()
+            // Re-read as many pages as were showing, so the grid does not jump
+            // back to the top while the user is scrolling a large library.
+            await reloadLoadedPages()
         } catch {
             guard ownsPage(operation, root: root) else { return }
             AppDiagnostics.record(error, operation: "library.nextPage")

@@ -178,8 +178,11 @@ final class AppCoordinator {
                 environment.attachThumbnails(store: store, thumbnails: thumbnails)
             }
             environment.launchResourcesReady = true
+            session.onSavedIndexAvailable = { [weak environment] in
+                await environment?.library?.loadFirstPage()
+            }
             await session.reconnectOnLaunch()
-            await environment.library?.loadFirstPage()
+            await environment.library?.reloadLoadedPages()
         } else {
             _ = await thumbnailPreparation.value
             environment.launchResourcesReady = true

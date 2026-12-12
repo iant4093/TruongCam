@@ -9,6 +9,11 @@ final class ThumbnailDiskBudget: @unchecked Sendable {
     static let defaultBytes = 160 * 1024 * 1024
     static let defaultEntries = 5_000
     private static let lock = NSLock()
+    private struct Entry { var bytes: Int; var used: Date }
+    /// What one full scan found, kept up to date by every writer of the same
+    /// folder. A full folder listing on each new tile meant thousands of file
+    /// reads per thumbnail once a large library had filled the cache.
+    nonisolated(unsafe) private static var tallies: [String: [String: Entry]] = [:]
     let directory: URL
     let budget: Int
     let entryLimit: Int
@@ -38,18 +43,37 @@ final class ThumbnailDiskBudget: @unchecked Sendable {
         let fm = FileManager.default
         if !fm.fileExists(atPath: directory.path) {
             guard (try? fm.createDirectory(at: directory, withIntermediateDirectories: true)) != nil else { return }
+            // A new folder (first use, or iOS cleared Caches) holds nothing yet.
+            Self.tallies[directory.path] = [:]
         }
         guard regularRoot() else { return }
         let destination = directory.appendingPathComponent(name)
         if let values = try? destination.resourceValues(forKeys: [.isSymbolicLinkKey]), values.isSymbolicLink == true { return }
         guard (try? data.write(to: destination, options: .atomic)) != nil else { return }
         hasTrimmed = true
-        trimLocked()
+        guard var tally = Self.tallies[directory.path] else { trimLocked(); return }
+        tally[name] = Entry(bytes: data.count, used: Date())
+        var bytes = tally.values.reduce(0) { $0 + $1.bytes }
+        while bytes > budget || tally.count > entryLimit,
+              let oldest = tally.min(by: { $0.value.used == $1.value.used ? $0.key < $1.key : $0.value.used < $1.value.used }) {
+            try? fm.removeItem(at: directory.appendingPathComponent(oldest.key))
+            tally[oldest.key] = nil
+            bytes -= oldest.value.bytes
+        }
+        Self.tallies[directory.path] = tally
     }
     /// Marks an entry as recently shown, so eviction drops the least recently
     /// used tiles rather than the oldest written ones.
     func markUsed(_ url: URL) {
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        let now = Date()
+        try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: url.path)
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        Self.tallies[directory.path]?[url.lastPathComponent]?.used = now
+    }
+    /// The folder was deleted as a whole; the next write starts a new count.
+    func forgetFolder() {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        Self.tallies[directory.path] = nil
     }
     func canRead(_ url: URL) -> Bool {
         guard regularRoot(), url.deletingLastPathComponent().standardizedFileURL.path == directory.path,
@@ -89,9 +113,15 @@ final class ThumbnailDiskBudget: @unchecked Sendable {
             return (url, size, v.contentModificationDate ?? .distantPast)
         }.sorted { $0.2 == $1.2 ? $0.0.lastPathComponent < $1.0.lastPathComponent : $0.2 < $1.2 }
         var bytes = entries.reduce(Int64(0)) { $0 + Int64($1.1) }, count = entries.count
+        var kept: [String: Entry] = [:]
         for entry in entries {
-            guard bytes > Int64(budget) || count > entryLimit else { break }
-            if (try? FileManager.default.removeItem(at: entry.0)) != nil { bytes -= Int64(entry.1); count -= 1 }
+            if bytes > Int64(budget) || count > entryLimit,
+               (try? FileManager.default.removeItem(at: entry.0)) != nil {
+                bytes -= Int64(entry.1); count -= 1
+            } else {
+                kept[entry.0.lastPathComponent] = Entry(bytes: entry.1, used: entry.2)
+            }
         }
+        Self.tallies[directory.path] = kept
     }
 }
