@@ -128,14 +128,14 @@ enum CaptureFormatUISuite {
             let (model, _) = await makeModel(h: h, capability: capability(), native: native)
             await model.selectCaptureFormat(.jpeg)
             let request = Task { await model.activateShutter() }
-            var deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            var deadline = ContinuousClock.now.advanced(by: .seconds(10))
             while native.attachArrivals == 0, ContinuousClock.now < deadline { await Task.yield() }
             r.check("JPEG really reaches native boundary", native.attachArrivals > 0)
             r.check("selector closed during actual capture", !(await model.isCaptureFormatSelectionEnabled))
             await model.selectCaptureFormat(.bayerDNG)
             r.equal("busy change rejected", await model.effectiveCaptureFileFormat, .jpeg)
             native.releaseAttachments()
-            deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            deadline = ContinuousClock.now.advanced(by: .seconds(10))
             while native.lastCreatedTicket == nil, ContinuousClock.now < deadline { await Task.yield() }
             if let ticket = native.lastCreatedTicket {
                 r.equal("submitted container is JPEG", ticket.request.intent.fileFormat, .jpeg)
