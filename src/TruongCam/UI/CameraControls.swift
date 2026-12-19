@@ -25,7 +25,7 @@ struct Viewfinder: View {
                                 .transition(.asymmetric(insertion: .identity, removal: .opacity))
                         }
                     }
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: camera.isPreviewTransitionVisible)
+                    .motion(Motion.quick, value: camera.isPreviewTransitionVisible)
                     .accessibilityLabel("Camera preview")
                     .accessibilityHint("Double tap to focus on the centre of the visible image.")
             } else {
@@ -978,7 +978,7 @@ struct ShutterButton: View {
                     else { Circle().fill(Color.white).frame(width: 58, height: 58) }
                 }
                     .scaleEffect(app.camera?.isCapturing == true ? 0.82 : 1)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: app.camera?.isCapturing)
+                    .motion(Motion.quick, value: app.camera?.isCapturing)
             }
         }
         .frame(width: 76, height: 76)

@@ -269,6 +269,7 @@ struct PhotoTrashView: View {
                                 .background { GeometryReader { proxy in Color.clear.preference(key: GalleryCellFrames.self, value: [selectionID(record): proxy.frame(in: .named("trash-selection"))]) } }
                             }
                         }.padding(.horizontal, 3)
+                            .listMotion(value: records.count)
                             .coordinateSpace(name: "trash-selection")
                             .onPreferenceChange(GalleryCellFrames.self) { frames = $0 }
                             .background { GallerySelectionGesture(frames: frames, orderedIDs: records.map(selectionID), selectedIDs: $selected,
@@ -309,7 +310,10 @@ struct PhotoTrashView: View {
                 .disabled(targets.isEmpty || loading || confirmation != nil || targets.contains { $0.purgeStartedAtUTC != nil } || app.photoMutationInProgress || !app.libraryRootState.isWritable)
                 .background { confirmationAnchor(permanent: false) }
             Spacer()
-            if selecting { Text("\(selected.count)").monospacedDigit() }
+            if selecting {
+                Text("\(selected.count)").monospacedDigit().rollingNumber(selected.count)
+                    .haptic(.selection, trigger: selected.count)
+            }
             Spacer()
             Button(focused != nil ? "Delete" : selecting ? "Delete Selected" : "Delete All", role: .destructive) { request(permanent: true) }
                 .disabled(targets.isEmpty || loading || confirmation != nil || app.photoMutationInProgress || !app.libraryRootState.isWritable)
