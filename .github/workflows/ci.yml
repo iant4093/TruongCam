@@ -7,6 +7,9 @@ on:
     paths-ignore: ["**.md", "docs/**", "LICENSE"]
   pull_request:
     paths-ignore: ["**.md", "docs/**", "LICENSE"]
+  schedule:
+    # Monthly build and test of main (never published), so a repo left alone still shows if it stops building.
+    - cron: "17 16 3 * *"
   workflow_dispatch:
 
 permissions:
@@ -14,7 +17,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Newer commits replace older runs, on main too; the newest main build publishes.
+  cancel-in-progress: true
 
 jobs:
   quality:
@@ -68,6 +72,8 @@ jobs:
     name: Lint, Mac tests, device build and analysis
     runs-on: xcode-27
     timeout-minutes: 50
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     permissions:
       contents: read
       id-token: write
@@ -77,11 +83,17 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify Xcode and SDK
+        id: version
         run: |
           xcodebuild -version
           sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
           test "${sdk%%.*}" -ge 27
           printf 'TRUONGCAM_BUILD_NUMBER=%s\n' "$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          # Version is MAJOR.MINOR from the Xcode project (change those by hand) plus the build run number.
+          base="$(grep -m1 -oE 'MARKETING_VERSION = [0-9]+\.[0-9]+' TruongCam.xcodeproj/project.pbxproj | grep -oE '[0-9]+\.[0-9]+$')"
+          test -n "$base"
+          printf 'TRUONGCAM_MARKETING_VERSION=%s\n' "$base.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "version=$base.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
       # Lint and Mac-hosted tests share this job (one Mac instead of two).
       - name: SwiftLint
         run: bash scripts/lint.sh
@@ -105,7 +117,7 @@ jobs:
             dist/TruongCam.dSYM.zip
           (cd dist && shasum -a 256 TruongCam.ipa TruongCam.dSYM.zip > SHA256SUMS)
       - name: Attest release artifacts
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
@@ -128,7 +140,7 @@ jobs:
   release:
     name: Publish latest IPA
     needs: [quality, native, device]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -142,15 +154,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.device.outputs.version }}
         run: |
           cd dist
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           sha256sum --check SHA256SUMS
           head_sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
           if [ "$head_sha" != "$GITHUB_SHA" ]; then
             echo 'A newer commit is on main; its successful build will publish instead.'
             exit 0
           fi
-          tag="build-$GITHUB_RUN_NUMBER"
+          tag="v$VERSION"
           if gh release view "$tag" --json isDraft --jq .isDraft > existing-draft 2>/dev/null; then
             if [ "$(cat existing-draft)" = false ]; then
               echo 'This run already published its release.'
@@ -158,8 +172,35 @@ jobs:
             fi
           else
             gh release create "$tag" --draft --target "$GITHUB_SHA" \
-              --title "TruongCam · Build $((1000 + GITHUB_RUN_NUMBER))" \
-              --notes "Built from $GITHUB_SHA after SwiftLint, regression tests, Xcode static analysis and workflow security checks. Download TruongCam.ipa and sign it with your sideloading tool. This is an unsigned device IPA, not an App Store or TestFlight build. Checksums and matching crash symbols are attached."
+              --title "TruongCam $VERSION" \
+              --notes "Build $((1000 + GITHUB_RUN_NUMBER)), built from $GITHUB_SHA after SwiftLint, regression tests, Xcode static analysis and workflow security checks. Download TruongCam.ipa and sign it with your sideloading tool. This is an unsigned device IPA, not an App Store or TestFlight build. Checksums and matching crash symbols are attached."
           fi
           gh release upload "$tag" TruongCam.ipa TruongCam.dSYM.zip SHA256SUMS --clobber
           gh release edit "$tag" --draft=false --latest
+
+  automerge:
+    name: Merge passing grouped Dependabot update
+    needs: [quality, native, device]
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          # Only the weekly grouped GitHub Actions update.
+          case "$BRANCH" in
+            dependabot/github_actions/actions-*) ;;
+            *) echo "Not a grouped update; leaving it open."; exit 0 ;;
+          esac
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/merge" -f merge_method=squash -f sha="$HEAD_SHA"
+
