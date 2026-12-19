@@ -3,7 +3,10 @@ name: CI and IPA release
 on:
   push:
     branches: [main]
+    # README, docs and screenshot changes don't need a build.
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
   workflow_dispatch:
 
 permissions:
@@ -39,27 +42,6 @@ jobs:
         with:
           category: /language:actions
 
-  logic:
-    name: SwiftLint and portable tests
-    runs-on: xcode-27
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: SwiftLint
-        run: bash scripts/lint.sh
-      - name: Portable regression tests
-        run: bash scripts/verify-logic.sh
-      - name: Upload portable test logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: portable-test-logs
-          path: build/logs/
-          if-no-files-found: ignore
-          retention-days: 7
-
   native:
     name: Native Simulator tests
     runs-on: xcode-27
@@ -83,9 +65,9 @@ jobs:
           retention-days: 7
 
   device:
-    name: Device build and static analysis
+    name: Lint, Mac tests, device build and analysis
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 50
     permissions:
       contents: read
       id-token: write
@@ -100,6 +82,11 @@ jobs:
           sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
           test "${sdk%%.*}" -ge 27
           printf 'TRUONGCAM_BUILD_NUMBER=%s\n' "$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      # Lint and Mac-hosted tests share this job (one Mac instead of two).
+      - name: SwiftLint
+        run: bash scripts/lint.sh
+      - name: Portable regression tests
+        run: bash scripts/verify-logic.sh
       - name: Unsigned Debug and Release builds
         run: bash scripts/build.sh
       - name: Xcode static analysis
@@ -140,7 +127,7 @@ jobs:
 
   release:
     name: Publish latest IPA
-    needs: [quality, logic, native, device]
+    needs: [quality, native, device]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
