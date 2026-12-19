@@ -133,6 +133,10 @@ struct ToolsSheet: View {
                 }
 
                 SequenceToolsSection(camera: camera)
+
+                Section("Theme") {
+                    ThemePicker()
+                }
             }
             .navigationTitle("Capture tools")
             .toolbar {

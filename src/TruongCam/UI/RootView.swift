@@ -31,7 +31,7 @@ struct RootView: View {
         .onChange(of: app.camera?.isSequenceRunning == true, initial: true) { _, running in
             UIApplication.shared.isIdleTimerDisabled = running
         }
-        .tint(.accentColor)
+        .appTheme(defaultTint: .accentColor)
         .background(Color.black.ignoresSafeArea())
         // R04: one clearly labeled export setting, visible from root/library/sequence
         // flows. DNG-only by default; the choice is frozen per invocation by the
