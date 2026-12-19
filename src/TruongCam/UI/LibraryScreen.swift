@@ -318,7 +318,9 @@ struct LibraryScreen: View {
             Button("Select loaded") { selectedIDs = Set(selectionSources.map(\.captureID)) }
                 .disabled(selectionLoading || app.photoMutationInProgress)
             Spacer(minLength: 4)
-            Text("\(selectedIDs.count)").monospacedDigit().accessibilityLabel("\(selectedIDs.count) selected")
+            Text("\(selectedIDs.count)").monospacedDigit().rollingNumber(selectedIDs.count)
+                .haptic(.selection, trigger: selectedIDs.count)
+                .accessibilityLabel("\(selectedIDs.count) selected")
             Button { app.exportSelectedOriginals(chosen) } label: { ViewerGlassIcon(symbol: "square.and.arrow.up") }
                 .accessibilityLabel("Export selected originals")
                 .disabled(chosen.isEmpty || app.photoMutationInProgress)

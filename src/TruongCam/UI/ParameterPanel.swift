@@ -43,7 +43,7 @@ struct CameraAdjustmentWell: View {
             }
         }.foregroundStyle(.white).tint(.yellow)
             .disabled(camera.isCaptureBusy)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: camera.openPanel)
+            .motion(value: camera.openPanel)
     }
     private func autoAccessibility(_ panel: CameraPanel) -> String {
         if panel == .exposureBias { return "Reset exposure compensation" }
