@@ -33,6 +33,10 @@ build_device() {
     case "$TRUONGCAM_BUILD_NUMBER" in *[!0-9]*|'') echo "Invalid build number" >&2; return 2 ;; esac
     overrides+=("CURRENT_PROJECT_VERSION=$TRUONGCAM_BUILD_NUMBER")
   fi
+  if [ -n "${TRUONGCAM_MARKETING_VERSION:-}" ]; then
+    [[ "$TRUONGCAM_MARKETING_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid TRUONGCAM_MARKETING_VERSION" >&2; return 2; }
+    overrides+=("MARKETING_VERSION=$TRUONGCAM_MARKETING_VERSION")
+  fi
   xcodebuild \
     -project "$PROJECT" \
     -scheme "$SCHEME" \
